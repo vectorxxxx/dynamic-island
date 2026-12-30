@@ -1,0 +1,94 @@
+<!doctype html><meta charset=utf-8><style>
+body{margin:0;color:white;font:13px "Segoe UI";overflow:hidden}
+#pill{margin:6px auto 0;background:#0f0f12;overflow:hidden;width:230px;height:30px;text-align:center;line-height:30px;border-radius:20px}
+iframe{width:100vw;height:100vh;border:0}
+</style><body><script>
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+const report=msg=>document.title="probe-"+msg+"-"+Math.round(performance.now())
+const reset=()=>document.body.innerHTML='<div id="pill">Dynamic Island · 12:30</div>'
+reset()
+report("ready-"+document.visibilityState+"-"+devicePixelRatio+"-"+innerWidth+"x"+innerHeight)
+window.runProbe=async(name,n)=>{
+ try{
+ reset()
+ const p=document.getElementById("pill")
+ const soft=name==="soft"
+ if(soft)name="open"
+ if(["open","settings","selection"].includes(name)){
+ const frame=document.createElement("iframe")
+ frame.src=name==="selection"?"selection.html":"index.html"
+ document.body.replaceChildren(frame)
+ await new Promise((ok,fail)=>{frame.onload=ok;frame.onerror=fail})
+ const w=frame.contentWindow,d=w.document
+ await wait(1100)
+ if(soft){
+ const style=d.createElement("style")
+ style.textContent=".island{box-shadow:0 6px 16px rgba(0,0,0,.55),var(--shadow-inset-top)!important}"
+ d.head.appendChild(style)
+ }
+ const find=q=>{const el=d.querySelector(q);if(!el)throw Error(q);return el}
+ if(name==="selection"){
+ // Simulate IPC by rendering the same production toolbar module with a local event adapter.
+ for(let i=0;i<n;i++){
+ w.deliver({hint:{id:String(i),label:"示例",preview:"文本",anchor:[10,10],kind:"text",actions:[1,2,3,4].map(j=>({id:String(j),label:"操作"+j,kind:"native"}))},paused:false,busy:null,keywords:["测试"]})
+ await wait(200);find(".is-more").click();await wait(250);find(".cb-card-more");w.deliver(null);await wait(200)
+ if(d.querySelector(".selection-toolbar"))throw Error("still visible")
+ }
+ }else{
+ const pin=".island [aria-label=取消固定]"
+ if(name==="open"){find(pin).click();await wait(900)}
+ for(let i=0;i<n;i++){
+ if(name==="open"){
+ find(".island[data-compact=true]").click();await wait(700)
+ const island=find(".island[data-compact=false]")
+ island.dispatchEvent(new w.MouseEvent("mouseout",{bubbles:true,relatedTarget:d.body}))
+ await wait(950);find(".island[data-compact=true]")
+ }else{
+ if(d.querySelector(".island[data-compact=true]")){
+ find(".island").click();await wait(650)
+ }
+  find(".island [aria-label=打开设置]").click();await wait(650)
+ const btn=[...d.querySelectorAll(".settings-view button")].find(e=>e.innerText.trim()==="完成")
+ if(!btn)throw Error("settings-close")
+ btn.click();await wait(650)
+ }
+ }
+ }
+ }else{
+ if(name==="blank")p.remove()
+ if(["still","breath","spin","scroll","both","all","paced","balanced"].includes(name)){
+ p.innerHTML='<i style="display:inline-block;background:#30d158;width:8px;height:8px;border-radius:50%;box-shadow:0 0 10px #30d158"></i><b style="display:inline-block;vertical-align:middle;width:150px;overflow:hidden"><span style="display:inline-block;white-space:nowrap">Dynamic Island  -  Dynamic Island  -  Dynamic Island</span></b><i style="display:inline-block;vertical-align:middle;width:18px;height:18px;border:2px solid #2997ff;border-left-color:transparent;border-radius:50%"></i>'
+ const paced=name==="paced"||name==="balanced"
+ if(["breath","both","all","paced","balanced"].includes(name))p.firstChild.animate(paced?[{opacity:.64},{opacity:1}]:[{opacity:.65,transform:"scale(.82)"},{opacity:1,transform:"scale(1.12)"}],{duration:paced?1600:800,easing:paced?"steps(16)":"ease-in-out",iterations:Infinity,direction:"alternate"})
+ if(["spin","both","all","paced","balanced"].includes(name))p.lastChild.animate([{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],{duration:paced?4800:1600,easing:paced?"steps(72)":"linear",iterations:Infinity})
+ if(["scroll","all","paced"].includes(name))p.querySelector("span").animate([{transform:"translateX(0)"},{transform:"translateX(-140px)"}],{duration:5500,iterations:Infinity,direction:"alternate"})
+ let last=0,frames=[]
+ const sample=t=>{if(last)frames.push(t-last);last=t;if(p.isConnected)requestAnimationFrame(sample)}
+ requestAnimationFrame(sample)
+ await wait(n*1000)
+ frames.sort((a,b)=>a-b);report("frames-"+frames.length+"-p95-"+Math.round(frames[Math.floor(.95*frames.length)]||0));await wait(150)
+ reset();report("end-"+name);return
+ }
+ if(name==="square")p.style.borderRadius="0"
+ if(name==="shadow")p.style.boxShadow="0 14px 44px #0009,0 3px 10px #0007"
+ if(name==="filter")p.style.backdropFilter="blur(28px) saturate(180%)"
+ if(name==="ticker"||name==="hint"){
+ p.innerHTML="<span style='display:inline-block;white-space:nowrap'>"+("Dynamic Island ".repeat(6))+"</span>"
+ if(name==="hint")p.firstChild.style.willChange="transform, opacity"
+ p.firstChild.animate([{transform:"translateX(0)"},{transform:"translateX(-260px)"}],{duration:6000,iterations:Infinity})
+ }
+ if(name==="eq"){
+ p.innerHTML="<i style='display:inline-block;background:white;width:3px;height:16px;margin:2px'></i>".repeat(4)
+ for(const bar of p.children)bar.animate([{transform:"scaleY(0.2)"},{transform:"scaleY(1)"}],{duration:470,iterations:Infinity,direction:"alternate"})
+ }
+ if(name==="morph"||name==="snap"){
+ for(let i=0;i<n;i++)for(const [width,height] of [[484,548],[230,30]]){
+ p.style.transition=name==="morph"?"width .45s,height .45s":"none"
+ p.style.width=width+"px";p.style.height=height+"px";await wait(650)
+ }
+ }else await wait(n*1000)
+ }
+ reset();report("end-"+name+"-"+n)
+ }catch(e){report("error-"+String(e).replaceAll(","," "))}
+}
+</script>

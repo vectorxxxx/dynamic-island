@@ -1,0 +1,278 @@
+import { useState } from "react";
+import { BELL_ROTATION, FADE_FAST } from "../lib/animations";
+import { motion, useReducedMotion } from "framer-motion";
+import type { Pop, PopKind } from "../types";
+import { formatTime } from "../lib/format";
+import { getNotifyAppMeta } from "../lib/notifications";
+import { AlertTriangleIcon, BellIcon, CheckIcon, CloseIcon } from "./icons";
+
+export const POP_CARD_W = 408;
+export const POP_CARD_COMPACT_W = 336;
+
+function renderBadge(kind: PopKind, monogram?: string | null, compact = false) {
+  if (kind === "error") {
+    return <span className="pop-peek-glyph" aria-hidden>!</span>;
+  }
+  if (kind === "attention") {
+    return <AlertTriangleIcon size={compact ? 11 : 14} />;
+  }
+  if (kind === "done") {
+    return <CheckIcon size={compact ? 10 : 12} />;
+  }
+  if (monogram) {
+    return <span className="pop-peek-monogram" aria-hidden>{monogram}</span>;
+  }
+  return <BellIcon size={compact ? 11 : 13} />;
+}
+
+interface PopPeekProps {
+  pop: Pop;
+  now: number;
+  paused: boolean;
+  waitingCount: number;
+  compact?: boolean;
+  onClick: () => void;
+  onDismiss: () => void;
+  onHoverChange: (hovering: boolean) => void;
+}
+
+/**
+ * Apple Dynamic Island–style peek-expand notification:
+ * - `message` / `attention` / `error`: refined 2-line card (app badge, title,
+ *   optional source & burst count, timestamp, body preview, countdown bar).
+ * - `done`: lighter, single-line micro-expand bar.
+ */
+export function PopPeek({
+  pop,
+  now,
+  paused,
+  waitingCount,
+  compact = false,
+  onClick,
+  onDismiss,
+  onHoverChange,
+}: PopPeekProps) {
+  const reducedMotion = useReducedMotion();
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const expanded = expandedId != null && expandedId === pop.id;
+  const long = pop.text.length > 40 || pop.text.includes("\n");
+  const waiting = waitingCount > 0 ? (
+    <span className="pop-peek-count" title={`还有 ${waitingCount} 条提醒`}>+ {waitingCount}</span>
+  ) : null;
+  const isDone = pop.kind === "done";
+  const isMessage = pop.kind === "message";
+  const appMeta = isMessage ? getNotifyAppMeta(pop.app || pop.title, pop.aumid) : null;
+  const sourceLabel = isMessage && pop.app ? appMeta?.label || pop.app : undefined;
+  const showSource =
+    isMessage &&
+    !!sourceLabel &&
+    sourceLabel.trim().length > 0 &&
+    sourceLabel.trim().toLowerCase() !== pop.title.trim().toLowerCase();
+  const timeText = formatTime(new Date(pop.ts || now));
+  const durationMs = pop.durationMs && pop.durationMs > 0 ? pop.durationMs : isDone ? 3000 : 5000;
+  const clickable =
+    (isMessage && !!pop.aumid) ||
+    (pop.kind === "attention" && pop.title.startsWith("待确认"));
+  const badgeToneClass = isMessage && appMeta ? ` tone-${appMeta.tone}` : "";
+  const contentKey = pop.id;
+  const titleHint = pop.text ? `${pop.title} · ${pop.text}` : pop.title;
+  const compactClass = compact ? " is-compact" : "";
+
+  if (isDone) {
+    return (
+      <div
+        className={`pop-peek pop-peek-done pop-done${compactClass}`}
+        role="status"
+        aria-live="polite"
+        title={titleHint}
+        onMouseEnter={() => {
+          onHoverChange(true);
+        }}
+        onMouseLeave={() => {
+          onHoverChange(false);
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          onDismiss();
+        }}
+      >
+        <span className="pop-peek-badge is-done" aria-hidden>
+          {renderBadge("done", null, compact)}
+        </span>
+        <div className="pop-peek-done-body">
+          <motion.div
+            key={contentKey}
+            className="pop-peek-done-copy"
+            initial={reducedMotion ? false : { opacity: 0.8, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={FADE_FAST}
+          >
+            <span className="pop-peek-done-title">{pop.title}</span>
+            {pop.text ? (
+              <span className="pop-peek-done-text">{pop.text}</span>
+            ) : null}
+          </motion.div>
+        </div>
+        {waiting}
+        <button
+          type="button"
+          className="pop-peek-close"
+          title="关闭提示"
+          aria-label="关闭提示"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDismiss();
+          }}
+        >
+          <CloseIcon size={compact ? 9 : 10} />
+        </button>
+        <span
+          key={`bar-${pop.id ?? 0}-${pop.count ?? 1}`}
+          className={`pop-peek-progress is-done${paused ? " is-paused" : ""}`}
+          style={{ animationDuration: `${durationMs}ms` }}
+          aria-hidden
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`pop-peek pop-peek-card pop-${pop.kind}${clickable ? " is-clickable" : ""}${compactClass}${expanded ? " is-expanded" : ""}`}
+      data-pop-kind={pop.kind}
+      role={pop.kind === "error" ? "alert" : "status"}
+      aria-live={pop.kind === "error" ? "assertive" : "polite"}
+      title={clickable ? `${titleHint}（点击直达）` : titleHint}
+      onMouseEnter={() => {
+        onHoverChange(true);
+      }}
+      onMouseLeave={() => {
+        onHoverChange(false);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+    >
+      <span
+        className={`pop-peek-badge is-${pop.kind}${badgeToneClass}`}
+        aria-hidden
+      >
+        {renderBadge(pop.kind, appMeta?.monogram, compact)}
+      </span>
+
+      <div className="pop-peek-content">
+        <motion.div
+          key={contentKey}
+          className="pop-peek-copy"
+          initial={reducedMotion ? false : { opacity: 0.8, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={FADE_FAST}
+        >
+          {compact ? (
+            <>
+              <div className="pop-peek-inline-row">
+                <div className="pop-peek-inline">
+                  <span className={`pop-peek-title${!pop.text || expanded ? " is-solo" : ""}`}>
+                    {pop.title}
+                  </span>
+                  {!expanded && pop.text ? (
+                    <>
+                      <span className="pop-peek-inline-sep" aria-hidden>·</span>
+                      <span className="pop-peek-inline-text">{pop.text}</span>
+                    </>
+                  ) : null}
+                </div>
+                {pop.count && pop.count > 1 ? (
+                  <span className="pop-peek-count">×{pop.count}</span>
+                ) : null}
+                {waiting}
+                {long ? (
+                  <button
+                    type="button"
+                    className="pop-peek-inline-toggle"
+                    aria-expanded={expanded}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedId(expanded ? null : pop.id ?? null);
+                    }}
+                  >
+                    {expanded ? "收起" : "展开"}
+                  </button>
+                ) : null}
+                <span className="pop-peek-time">{timeText}</span>
+              </div>
+              {expanded && pop.text ? (
+                <div className="pop-peek-body is-expanded">{pop.text}</div>
+              ) : null}
+              {pop.progress != null && (
+                <progress className="pop-transfer" aria-label="任务进度" value={pop.progress} max={100} />
+              )}
+            </>
+          ) : (
+            <>
+              <div className="pop-peek-head">
+                <span className="pop-peek-title">{pop.title}</span>
+                {showSource ? (
+                  <span className="pop-peek-source">{sourceLabel}</span>
+                ) : null}
+                {pop.count && pop.count > 1 ? (
+                  <span className="pop-peek-count">×{pop.count}</span>
+                ) : null}
+                {waiting}
+                <span className="pop-peek-time">
+                  {isMessage && appMeta?.monogram && (
+                    <motion.span
+                      aria-hidden
+                      style={{ display: "inline-flex", transformOrigin: "50% 10%", marginRight: 4 }}
+                      animate={{ rotate: reducedMotion ? 0 : BELL_ROTATION }}
+                      transition={{ duration: 0.95, ease: "linear" }}
+                    >
+                      <BellIcon size={11} />
+                    </motion.span>
+                  )}
+                  {timeText}
+                </span>
+              </div>
+              {pop.text ? (
+                <div className={`pop-peek-body${expanded ? " is-expanded" : ""}`}>{pop.text}</div>
+              ) : null}
+              {pop.progress != null && (
+                <progress className="pop-transfer" aria-label="任务进度" value={pop.progress} max={100} />
+              )}
+              {(long || clickable) && (
+                <div className="pop-actions" onClick={e => e.stopPropagation()}>
+                  {long && <button type="button" aria-expanded={expanded}
+                    onClick={() => setExpandedId(expanded ? null : pop.id ?? null)}>
+                    {expanded ? "收起" : "展开全文"}
+                  </button>}
+                  {clickable && <button type="button" onClick={onClick}>{isMessage ? "打开应用" : "查看审批"}</button>}
+                </div>
+              )}
+            </>
+          )}
+        </motion.div>
+      </div>
+
+      <button
+        type="button"
+        className="pop-peek-close"
+        title="关闭提示"
+        aria-label="关闭提示"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDismiss();
+        }}
+      >
+        <CloseIcon size={compact ? 9 : 10} />
+      </button>
+
+      <span
+        key={`bar-${pop.id ?? 0}-${pop.count ?? 1}`}
+        className={`pop-peek-progress is-${pop.kind}${paused ? " is-paused" : ""}`}
+        style={{ animationDuration: `${durationMs}ms` }}
+        aria-hidden
+      />
+    </div>
+  );
+}

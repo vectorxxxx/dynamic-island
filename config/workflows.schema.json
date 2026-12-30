@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "updatedAt",
+    "hub",
+    "workflows"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "hub": {
+      "const": "http://127.0.0.1:8787",
+      "default": "http://127.0.0.1:8787"
+    },
+    "demandUrlPrefixes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[^?#\\\\\\s]+$"
+      }
+    },
+    "workflows": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "group",
+          "skill",
+          "aliases",
+          "contextMode",
+          "requiresApproval",
+          "defaultPrompt",
+          "enabled",
+          "entryPoints"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+            "description": "注册表内唯一，由校验脚本检查。"
+          },
+          "title": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "skill": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "aliases": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "contextMode": {
+            "enum": [
+              "none",
+              "index",
+              "mail",
+              "demand"
+            ]
+          },
+          "requiresApproval": {
+            "type": "boolean"
+          },
+          "defaultPrompt": {
+            "type": "string",
+            "pattern": "\\S",
+            "maxLength": 4000,
+            "not": {
+              "pattern": "\\u0000"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "entryPoints": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "island",
+                "utools",
+                "quicker",
+                "oa-ext"
+              ]
+            }
+          },
+          "clipboardKeywords": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "clipboardAction": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "nativeAction": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+node_modules/
+target/
+dist/
+/desktop/sensors/bin/
+/desktop/sensors/obj/
+/desktop/src-tauri/gen/
+/.playwright-mcp/
+*.log
+*.exe
+*.pdb
+*.upxs
+*.tsbuildinfo
+*.key
+*.key.pub
+TAURI_SIGNING_PRIVATE_KEY*
+.env
+.env.*
+!.env.example
+
+# Private registries belong in the user's data directory.
+/config/workflows.json
+
+# Independent reference checkout: https://github.com/aixiasang/Dynamic-Island-for-Windows.git
+# Revision db023aa36a3f24158d44af52a920a4966959a606
+/vendor/Dynamic-Island-for-Windows/

@@ -1,0 +1,13 @@
+{
+  "logo": "logo.png",
+  "preload": "preload.js",
+  "features": [{
+    "code": "island",
+    "explain": "搜索并预览灵动岛工作流",
+    "cmds": ["灵动岛", "island", "hub"]
+  }, {
+    "code": "bridge",
+    "explain": "灵动岛指令直达桥接（调用 utools.redirect）",
+    "cmds": ["island-bridge"]
+  }]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "dynamic-island-hub",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "privacy:check": "node scripts/privacy.mjs",
+    "release:prepare": "node scripts/release.mjs prepare",
+    "release:check": "node scripts/release.mjs check",
+    "deploy:local": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-local.ps1",
+    "start": "node server/mock-hub.mjs",
+    "validate": "node scripts/validate-workflows.mjs",
+    "test": "node scripts/test-mock-hub.mjs"
+  },
+  "devDependencies": {
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "git-cliff": "2.14.2"
+  }
+}

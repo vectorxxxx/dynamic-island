@@ -1,0 +1,6 @@
+{
+  "identifier": "selection-events",
+  "description": "Exchange suggestion state and user choices with the main window",
+  "windows": ["selection"],
+  "permissions": ["core:event:default"]
+}

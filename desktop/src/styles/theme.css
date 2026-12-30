@@ -1,0 +1,115 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Design tokens distilled from the Apple design system.
+ * Light/dark binary palette, single blue accent, tight typography,
+ * soft diffused shadows, pill radii. See .agents/DESIGN_GUIDE.md.
+ */
+:root {
+  /* Neutrals */
+  --ink-black: #000000;
+  --ink-near: #1d1d1f;
+  --ink-gray: #f5f5f7;
+  --white: #ffffff;
+
+  /* Single chromatic accent (interactive only) */
+  --apple-blue: #0071e3;
+  --link-blue: #0066cc;
+  --bright-blue: #2997ff;
+
+  /* iOS system status colors for the traffic light */
+  --status-green: #30d158;
+  --status-amber: #ffd60a;
+  --status-red: #ff453b;
+
+  /* Text on dark obsidian glass (high legibility over bright or dark desktops) */
+  --text-primary: rgba(255, 255, 255, 0.98);
+  --text-secondary: rgba(255, 255, 255, 0.78);
+  --text-tertiary: rgba(255, 255, 255, 0.56);
+
+  /* Island surface: WebView2 transparent window cannot blur OS windows behind it.
+     Use solid obsidian (100% opaque) so desktop text never bleeds through. */
+  --glass-fill: #0f0f12;
+  --glass-fill-solid: #0c0c0f;
+  --glass-hairline: rgba(255, 255, 255, 0.14);
+  --glass-hairline-strong: rgba(255, 255, 255, 0.24);
+
+  /* Soft, diffused single shadow (Apple shadow philosophy) */
+  --shadow-island: 0 14px 44px rgba(0, 0, 0, 0.62), 0 3px 10px rgba(0, 0, 0, 0.45);
+  --shadow-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+  /* Radii */
+  --radius-pill: 980px;
+  --radius-island: 26px;
+  --radius-card: 14px;
+
+  /* Type */
+  --font-display: "Inter", "SF Pro Display", "Segoe UI Variable Display",
+    "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-text: "Inter", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI",
+    "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+
+  --track-tight: -0.374px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+}
+
+/* The window itself is transparent; only the island paints. */
+html,
+body {
+  background: transparent !important;
+  overflow: hidden;
+  font-family: var(--font-text);
+  letter-spacing: var(--track-tight);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+  cursor: default;
+}
+
+/* Apple pill CTA, reused for the "Connect" buttons. */
+.btn-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--radius-pill);
+  padding: 7px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  transition: transform 0.12s ease, background 0.15s ease, opacity 0.15s ease;
+  cursor: pointer;
+}
+.btn-pill:active {
+  transform: scale(0.96);
+}
+.btn-primary {
+  background: var(--apple-blue);
+  color: var(--white);
+}
+.btn-primary:hover {
+  filter: brightness(1.08);
+}
+.btn-ghost {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  border-color: var(--glass-hairline);
+}
+.btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
