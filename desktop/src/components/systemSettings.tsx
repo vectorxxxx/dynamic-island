@@ -75,7 +75,7 @@ export function systemSettings(
         },
         {
           id: "update", label: "更新方式",
-          render: label => <Row label={label} hint="仅影响后台检查。手动检查始终先显示版本说明。">
+          render: label => <Row label={label} hint="后台、设置页和托盘检查都按此方式更新。选择自动更新后，发现新版本会自动安装并重启灵动岛。">
             <select className="update-mode" aria-label={label} value={prefs.installMode}
               onChange={e => prefs.choose("installMode", e.target.value as typeof prefs.installMode)}>
               <option value="notify">仅提醒</option>
@@ -95,7 +95,7 @@ export function systemSettings(
           render: (label) => (
             <Row
               label={label}
-              hint="手动检查会先显示可用版本，由你确认安装。安装前会校验签名，完成后自动重启。"
+              hint="检查后按所选更新方式处理，安装前会校验签名。已跳过或稍后提醒的版本仍需手动确认。"
               status={(() => {
                 if (!updateMeta.configured) return "未配置更新签名公钥";
                 if (updateState.phase === "checking")
@@ -135,6 +135,7 @@ export function systemSettings(
                 <button
                   type="button"
                   className="cb-demo-chip"
+                  title={prefs.installMode === "auto" ? "发现新版本将自动安装并重启灵动岛" : undefined}
                   disabled={
                     updateState.phase === "checking" ||
                     updateState.phase === "downloading" ||

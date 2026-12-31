@@ -1,5 +1,5 @@
 import { useStore } from "zustand";
-import { changesSince } from "./lib/updates";
+import { changesSince, updateAction, type UpdateSource } from "./lib/updates";
 import { historyEntries } from "./lib/history";
 import { live, preferences } from "./lib/stores";
 import { emit } from "@tauri-apps/api/event";
@@ -439,6 +439,9 @@ export default function App() {
   const updateMinutes = useStore(preferences, p => p.updateMinutes);
   const installMode = useStore(preferences, p => p.installMode);
   const [snoozeUntil, setSnoozeUntil] = useState(0);
+  // The tray listener is registered once, before any reminder is deferred.
+  const snoozeUntilRef = useRef(snoozeUntil);
+  snoozeUntilRef.current = snoozeUntil;
   const updateBusyRef = useRef(false);
   const pendingBgUpdateCheckRef = useRef(false);
   const prevInstallModeRef = useRef(installMode);
@@ -1219,15 +1222,16 @@ export default function App() {
     if (pendingBgUpdateCheckRef.current) {
       pendingBgUpdateCheckRef.current = false;
       queueMicrotask(() => {
-        void checkForUpdate(true);
+        void checkForUpdate("background");
       });
     }
   };
 
-  const checkForUpdate = async (silent = false) => {
-    if (silent && (!preferences.getState().checkUpdates || Date.now() < snoozeUntil)) return;
+  const checkForUpdate = async (source: UpdateSource) => {
+    const background = source === "background";
+    if (background && (!preferences.getState().checkUpdates || Date.now() < snoozeUntilRef.current)) return;
     if (updateBusyRef.current) {
-      if (silent) pendingBgUpdateCheckRef.current = true;
+      if (background) pendingBgUpdateCheckRef.current = true;
       return;
     }
     updateBusyRef.current = true;
@@ -1248,7 +1252,7 @@ export default function App() {
         lastCheckedAt: Date.now(),
         error: null,
       });
-      if (!silent) {
+      if (!background) {
         firePop({
           kind: "done",
           title: "已是最新版本",
@@ -1264,8 +1268,8 @@ export default function App() {
       const msg = formatUpdateError(res.error);
       setUpdateState((prev) => ({
         ...prev,
-        phase: silent ? "idle" : "error",
-        error: silent ? null : msg,
+        phase: background ? "idle" : "error",
+        error: background ? null : msg,
         lastCheckedAt: Date.now(),
       }));
       releaseUpdateBusy();
@@ -1275,14 +1279,14 @@ export default function App() {
     const info = res.data;
     if (info.available && info.version) {
       const nextVersion = info.version;
-      const prefs = preferences.getState();
-      if (silent && (!prefs.checkUpdates || prefs.skipped === nextVersion)) {
+      const action = updateAction(source, preferences.getState(), nextVersion, Date.now() < snoozeUntilRef.current);
+      if (action === "ignore") {
         setUpdateState({ ...EMPTY_UPDATE_STATE, lastCheckedAt: Date.now() });
         releaseUpdateBusy();
         return;
       }
       setUpdateState((prev) => ({
-        phase: "available",
+        phase: action === "notify" ? "available" : "downloading",
         availableVersion: nextVersion,
         releaseNotes: changesSince(info.history, info.currentVersion, nextVersion) || info.body || null,
         staged: prev.availableVersion === nextVersion ? prev.staged : false,
@@ -1292,19 +1296,21 @@ export default function App() {
         error: null,
       }));
 
-      if (silent && prefs.installMode !== "notify") {
+      if (action !== "notify") {
+        // This result already uses the latest mode, including changes made during the check.
+        pendingBgUpdateCheckRef.current = false;
         updateBusyRef.current = false;
         firePop({
           kind: "attention",
           title: `发现新版本 v${nextVersion}`,
-          text: prefs.installMode === "download" ? "正在下载，安装前会请你确认" : "正在下载签名包并自动重启更新…",
+          text: action === "download" ? "正在下载，安装前会请你确认" : "正在下载签名包并自动重启更新…",
         });
-        await installUpdate(nextVersion, prefs.installMode === "download");
+        await installUpdate(nextVersion, action === "download");
       } else {
         firePop({
           kind: "attention",
           title: `发现新版本 v${nextVersion}`,
-          text: "请前往「设置 → 系统」点击立即更新",
+          text: "可在「设置 → 系统」查看更新说明并确认安装",
         });
         releaseUpdateBusy();
       }
@@ -1321,7 +1327,7 @@ export default function App() {
       lastCheckedAt: Date.now(),
       error: null,
     });
-    if (!silent) {
+    if (!background) {
       firePop({
         kind: "done",
         title: "已是最新版本",
@@ -1686,7 +1692,7 @@ export default function App() {
           } else {
             setTrayTarget({ action: e.payload });
             setView("settings");
-            if (e.payload === "update") void checkForUpdate(false);
+            if (e.payload === "update") void checkForUpdate("manual");
           }
         }),
         listen<UpdateProgressEvent>("update:progress", (e) => {
@@ -1786,16 +1792,16 @@ export default function App() {
     prevInstallModeRef.current = installMode;
     if (!isTauri || !checkUpdates) return;
     if (prev !== "auto" && installMode === "auto") {
-      void checkForUpdate(true);
+      void checkForUpdate("background");
     }
   }, [checkUpdates, installMode]);
 
   useEffect(() => {
     if (!isTauri || !checkUpdates) return;
-    const startup = setTimeout(() => void checkForUpdate(true),
+    const startup = setTimeout(() => void checkForUpdate("background"),
       Math.max(UPDATE_INITIAL_DELAY_MS, snoozeUntil - Date.now()));
     const timer = Number(updateMinutes) > 0
-      ? setInterval(() => void checkForUpdate(true), Number(updateMinutes) * 60000)
+      ? setInterval(() => void checkForUpdate("background"), Number(updateMinutes) * 60000)
       : undefined;
     return () => { clearTimeout(startup); clearInterval(timer); };
   }, [checkUpdates, updateMinutes, snoozeUntil]);
@@ -2254,7 +2260,7 @@ export default function App() {
       onPreviewPop={onPreviewPop}
       onUpdateNotifyConfig={onUpdateNotifyConfig}
       onRefreshNotifyApps={onRefreshNotifyApps}
-      onCheckForUpdate={() => void checkForUpdate(false)}
+      onCheckForUpdate={() => void checkForUpdate("manual")}
       onDismissUpdate={(skip) => {
         if (skip && updateState.availableVersion) preferences.getState().choose("skipped", updateState.availableVersion);
         if (!skip) setSnoozeUntil(Date.now() + 3600000);
