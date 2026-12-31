@@ -18,7 +18,15 @@ import { systemSettings } from "./systemSettings";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import * as Collapse from "@radix-ui/react-collapsible";
 import { matches } from "../lib/settings";
-import { changeApps } from "../lib/notifications";
+import {
+  changeApps,
+  getAppNotifyPolicy,
+  getNotifyAppMeta,
+  isNotificationAllowed,
+  isPriorityApp,
+  setAppNotifyPolicy,
+  togglePriorityApp,
+} from "../lib/notifications";
 import type { DesktopControls } from "../lib/useDesktop";
 import {
   useLayoutEffect,
@@ -31,6 +39,7 @@ import type {
   AppUpdateMeta,
   ClipboardHintKind,
   ClipboardWatchConfig,
+  FocusSessionStatus,
   NetSpeedMode,
   NotifyConfig,
   NotifyKnownApp,
@@ -44,7 +53,6 @@ import type {
   UpdateState,
 } from "../types";
 import { tempSourceLabel } from "../lib/format";
-import { getNotifyAppMeta, isNotificationAllowed } from "../lib/notifications";
 import { isTauri, invoke, invokeResult } from "../lib/tauri";
 import { SettingsIcon } from "./icons";
 
@@ -80,6 +88,7 @@ export interface SettingsProps {
   notifyAccess: boolean | null;
   notifyConfig: NotifyConfig;
   notifyKnownApps: NotifyKnownApp[];
+  focusStatus: FocusSessionStatus;
   realLaunch: boolean;
   minimalMode: boolean;
   standardShowClock: boolean;
@@ -163,6 +172,8 @@ export type SettingExtras = {
   openNotificationSettings: () => void;
   quickDraft: string;
   setQuickDraft: (s: string) => void;
+  keywordDraft: string;
+  setKeywordDraft: (s: string) => void;
   autostart: boolean;
   toggleAutostart: (v: boolean) => void;
   openDetail: (detail: Detail) => void;
@@ -262,6 +273,7 @@ export function SettingsView(input: Omit<SettingsProps, keyof ReturnType<typeof 
   const [quickDraft, setQuickDraft] = useState(
     (clipboardConfig.utoolsQuickKeywords ?? []).join(", "),
   );
+  const [keywordDraft, setKeywordDraft] = useState("");
 
   useEffect(() => {
     setQuickDraft((clipboardConfig.utoolsQuickKeywords ?? []).join(", "));
@@ -444,25 +456,60 @@ export function SettingsView(input: Omit<SettingsProps, keyof ReturnType<typeof 
           刷新
         </button>
       </div>
-      <div className="cb-kind-chip-row app-list">
-        {!filtered.length && "未找到应用，请刷新或调整搜索词"}
-        {filtered.map((a) => (
-          <button
-            key={a.appKey}
-            className={"cb-kind-chip" + (enabled(a) ? " is-on" : "")}
-            aria-pressed={enabled(a)}
-            title={a.appKey}
-            onClick={() =>
-              onUpdateNotifyConfig(changeApps(notifyConfig, [a], "invert"))
-            }
-          >
-            {a.label}
-            {notifyConfig.mode === "ai" &&
-            getNotifyAppMeta(a.label, a.appKey).isAi
-              ? " · 自动"
-              : ""}
-          </button>
-        ))}
+      <div className="app-policy-list">
+        {!filtered.length && (
+          <div className="settings-empty-note">未找到应用，请刷新或调整搜索词</div>
+        )}
+        {filtered.map((a) => {
+          const policy = getAppNotifyPolicy(a, notifyConfig);
+          const priority = isPriorityApp({ app: a.label, aumid: a.appKey }, notifyConfig);
+          const isAutoAi =
+            notifyConfig.mode === "ai" &&
+            getNotifyAppMeta(a.label, a.appKey).isAi;
+          return (
+            <div key={a.appKey} className="app-policy-row" title={a.appKey}>
+              <div className="app-policy-name">
+                <span>{a.label}</span>
+                {isAutoAi ? <span className="app-policy-tag">自动</span> : null}
+              </div>
+              <div className="app-policy-controls">
+                <div className="seg-group app-policy-seg" role="group" aria-label={`${a.label} 通知策略`}>
+                  {(
+                    [
+                      { id: "popup", label: "弹出" },
+                      { id: "inbox", label: "仅入面板" },
+                      { id: "block", label: "屏蔽" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`seg-btn${policy === opt.id ? " is-active" : ""}`}
+                      onClick={() =>
+                        onUpdateNotifyConfig(setAppNotifyPolicy(notifyConfig, a, opt.id))
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {policy === "popup" && (
+                  <button
+                    type="button"
+                    className={`cb-demo-chip app-priority-btn${priority ? " is-active" : ""}`}
+                    aria-pressed={priority}
+                    title="优先应用：专注会话或限时静音期间仍允许弹窗"
+                    onClick={() =>
+                      onUpdateNotifyConfig(togglePriorityApp(notifyConfig, a.appKey))
+                    }
+                  >
+                    {priority ? "★ 优先" : "优先"}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
       </div>
     </Group>
   );
@@ -475,6 +522,8 @@ export function SettingsView(input: Omit<SettingsProps, keyof ReturnType<typeof 
     openNotificationSettings,
     quickDraft,
     setQuickDraft,
+    keywordDraft,
+    setKeywordDraft,
     autostart,
     toggleAutostart,
     openDetail,

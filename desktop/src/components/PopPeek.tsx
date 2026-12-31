@@ -3,7 +3,7 @@ import { BELL_ROTATION, FADE_FAST } from "../lib/animations";
 import { motion, useReducedMotion } from "framer-motion";
 import type { Pop, PopKind } from "../types";
 import { formatTime } from "../lib/format";
-import { getNotifyAppMeta } from "../lib/notifications";
+import { extractNotifyQuickActions, getNotifyAppMeta } from "../lib/notifications";
 import { AlertTriangleIcon, BellIcon, CheckIcon, CloseIcon } from "./icons";
 
 export const POP_CARD_W = 408;
@@ -34,6 +34,9 @@ interface PopPeekProps {
   onClick: () => void;
   onDismiss: () => void;
   onHoverChange: (hovering: boolean) => void;
+  onCopyOtp?: (code: string) => void;
+  onJoinMeeting?: (url: string) => void;
+  onMarkRead?: (id: number) => void;
 }
 
 /**
@@ -51,16 +54,33 @@ export function PopPeek({
   onClick,
   onDismiss,
   onHoverChange,
+  onCopyOtp,
+  onJoinMeeting,
+  onMarkRead,
 }: PopPeekProps) {
   const reducedMotion = useReducedMotion();
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
   const expanded = expandedId != null && expandedId === pop.id;
+  const copied = copiedId != null && copiedId === pop.id;
   const long = pop.text.length > 40 || pop.text.includes("\n");
   const waiting = waitingCount > 0 ? (
     <span className="pop-peek-count" title={`还有 ${waitingCount} 条提醒`}>+ {waitingCount}</span>
   ) : null;
   const isDone = pop.kind === "done";
   const isMessage = pop.kind === "message";
+  const quickActions = isMessage
+    ? extractNotifyQuickActions({
+        title: pop.message?.title ?? pop.title,
+        body: pop.message?.body ?? pop.text,
+      })
+    : { otpCode: null, meeting: null };
+  const canMarkRead = Boolean(isMessage && pop.message && !pop.message.read && onMarkRead);
+  const hasQuickActions = Boolean(
+    (quickActions.otpCode && onCopyOtp) ||
+    (quickActions.meeting && onJoinMeeting) ||
+    canMarkRead
+  );
   const appMeta = isMessage ? getNotifyAppMeta(pop.app || pop.title, pop.aumid) : null;
   const sourceLabel = isMessage && pop.app ? appMeta?.label || pop.app : undefined;
   const showSource =
@@ -208,6 +228,45 @@ export function PopPeek({
               {pop.progress != null && (
                 <progress className="pop-transfer" aria-label="任务进度" value={pop.progress} max={100} />
               )}
+              {hasQuickActions && (
+                <div className="pop-actions is-compact-actions" onClick={e => e.stopPropagation()}>
+                  {quickActions.otpCode && onCopyOtp && (
+                    <button
+                      type="button"
+                      className="is-accent"
+                      onClick={() => {
+                        onCopyOtp(quickActions.otpCode!);
+                        setCopiedId(pop.id ?? -1);
+                      }}
+                    >
+                      {copied ? "已复制验证码" : `复制验证码 ${quickActions.otpCode}`}
+                    </button>
+                  )}
+                  {quickActions.meeting && onJoinMeeting && (
+                    <button
+                      type="button"
+                      className="is-accent"
+                      onClick={() => {
+                        onJoinMeeting(quickActions.meeting!.url);
+                        onDismiss();
+                      }}
+                    >
+                      加入{quickActions.meeting.label}
+                    </button>
+                  )}
+                  {canMarkRead && pop.message && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onMarkRead?.(pop.message!.id);
+                        onDismiss();
+                      }}
+                    >
+                      标为已读
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -240,8 +299,43 @@ export function PopPeek({
               {pop.progress != null && (
                 <progress className="pop-transfer" aria-label="任务进度" value={pop.progress} max={100} />
               )}
-              {(long || clickable) && (
+              {(long || clickable || hasQuickActions) && (
                 <div className="pop-actions" onClick={e => e.stopPropagation()}>
+                  {quickActions.otpCode && onCopyOtp && (
+                    <button
+                      type="button"
+                      className="is-accent"
+                      onClick={() => {
+                        onCopyOtp(quickActions.otpCode!);
+                        setCopiedId(pop.id ?? -1);
+                      }}
+                    >
+                      {copied ? "已复制验证码" : `复制验证码 ${quickActions.otpCode}`}
+                    </button>
+                  )}
+                  {quickActions.meeting && onJoinMeeting && (
+                    <button
+                      type="button"
+                      className="is-accent"
+                      onClick={() => {
+                        onJoinMeeting(quickActions.meeting!.url);
+                        onDismiss();
+                      }}
+                    >
+                      加入{quickActions.meeting.label}
+                    </button>
+                  )}
+                  {canMarkRead && pop.message && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onMarkRead?.(pop.message!.id);
+                        onDismiss();
+                      }}
+                    >
+                      标为已读
+                    </button>
+                  )}
                   {long && <button type="button" aria-expanded={expanded}
                     onClick={() => setExpandedId(expanded ? null : pop.id ?? null)}>
                     {expanded ? "收起" : "展开全文"}

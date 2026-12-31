@@ -6,11 +6,14 @@ import type {
 import { Row, Toggle, StatusBadge } from "./SettingRows";
 import { DurationEditor } from "./SettingControls";
 import { popDuration } from "../lib/settings";
+import { isNotifySnoozed } from "../lib/notifications";
+import { formatTime } from "../lib/format";
 import { ChevronRight } from "./icons";
 export function notificationSettings(
   {
     notifyAccess,
     notifyConfig,
+    focusStatus,
     popStyle,
     popCompact,
     popDurationMode,
@@ -22,8 +25,34 @@ export function notificationSettings(
     onPreviewPop,
     onUpdateNotifyConfig,
   }: SettingsProps,
-  { summary, openNotificationSettings, openDetail }: SettingExtras,
+  { summary, openNotificationSettings, openDetail, keywordDraft, setKeywordDraft }: SettingExtras,
 ): SectionGroup[] {
+  const now = Date.now();
+  const snoozed = isNotifySnoozed(notifyConfig, now);
+  const silentKeywords = notifyConfig.silentKeywords || [];
+  const addSilentKeyword = () => {
+    const clean = keywordDraft.trim();
+    if (!clean) return;
+    if (silentKeywords.some((k) => k.toLowerCase() === clean.toLowerCase())) {
+      setKeywordDraft("");
+      return;
+    }
+    onUpdateNotifyConfig({
+      silentKeywords: [...silentKeywords, clean].slice(0, 20),
+    });
+    setKeywordDraft("");
+  };
+  const removeSilentKeyword = (kw: string) => {
+    onUpdateNotifyConfig({
+      silentKeywords: silentKeywords.filter((k) => k !== kw),
+    });
+  };
+  const setSnoozeMinutes = (minutes: number | null) => {
+    onUpdateNotifyConfig({
+      snoozeUntil: minutes && minutes > 0 ? Date.now() + minutes * 60_000 : null,
+    });
+  };
+
   return [
     {
       section: "notification",
@@ -200,6 +229,158 @@ export function notificationSettings(
                 label={label}
                 onChange={(v) => onUpdateNotifyConfig({ showBadgeInPill: v })}
               />
+            </Row>
+          ),
+        },
+      ],
+    },
+    {
+      section: "notification",
+      title: "降噪与专注",
+      items: [
+        {
+          id: "focusSync",
+          label: "跟随 Windows 专注会话",
+          render: (label) => (
+            <Row
+              label={label}
+              hint={
+                focusStatus.supported
+                  ? "Windows 开启专注会话时，非优先应用的系统通知自动改为仅入面板（不打断审批与错误提示）"
+                  : "当前系统不支持 Windows 专注会话接口，可直接使用下方限时静音"
+              }
+            >
+              <div className="notify-focus-ctrl">
+                <StatusBadge
+                  tone={
+                    !focusStatus.supported
+                      ? "muted"
+                      : focusStatus.active
+                        ? "warn"
+                        : "ok"
+                  }
+                >
+                  {!focusStatus.supported
+                    ? "不支持"
+                    : focusStatus.active
+                      ? "专注中"
+                      : "未开启"}
+                </StatusBadge>
+                <Toggle
+                  on={notifyConfig.followWindowsFocus !== false}
+                  label={label}
+                  onChange={(v) =>
+                    onUpdateNotifyConfig({ followWindowsFocus: v })
+                  }
+                />
+              </div>
+            </Row>
+          ),
+        },
+        {
+          id: "snooze",
+          label: "限时静音",
+          render: (label) => (
+            <Row
+              sub
+              stacked
+              label={label}
+              hint={
+                snoozed && notifyConfig.snoozeUntil
+                  ? `普通通知当前仅入面板，将在 ${formatTime(new Date(notifyConfig.snoozeUntil))} 自动恢复弹窗（优先应用与任务审批不受影响）`
+                  : "开启后，非优先应用的系统通知安静进入面板而不弹出横幅"
+              }
+            >
+              <div className="cb-demo-row">
+                {(
+                  [
+                    { label: "关闭", minutes: null },
+                    { label: "15 分", minutes: 15 },
+                    { label: "30 分", minutes: 30 },
+                    { label: "1 小时", minutes: 60 },
+                    { label: "2 小时", minutes: 120 },
+                  ] as const
+                ).map((opt) => {
+                  const active = opt.minutes === null ? !snoozed : false;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      className={`cb-demo-chip${active ? " is-active" : ""}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSnoozeMinutes(opt.minutes);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                {snoozed && notifyConfig.snoozeUntil && (
+                  <StatusBadge tone="warn">
+                    至 {formatTime(new Date(notifyConfig.snoozeUntil))}
+                  </StatusBadge>
+                )}
+              </div>
+            </Row>
+          ),
+        },
+        {
+          id: "silentKeywords",
+          label: "关键词仅入面板",
+          render: (label) => (
+            <Row
+              sub
+              stacked
+              label={label}
+              hint="标题或正文包含这些词的通知将安静进入消息列表，不弹出横幅（不区分大小写）"
+            >
+              <div className="notify-kw-editor">
+                <div className="notify-kw-input-row">
+                  <input
+                    className="settings-input"
+                    aria-label="添加静音关键词"
+                    placeholder="输入关键词，如 广告、促销、周报"
+                    value={keywordDraft}
+                    onChange={(e) => setKeywordDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addSilentKeyword();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="cb-demo-chip"
+                    disabled={!keywordDraft.trim()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      addSilentKeyword();
+                    }}
+                  >
+                    添加
+                  </button>
+                </div>
+                {silentKeywords.length > 0 && (
+                  <div className="cb-kind-chip-row">
+                    {silentKeywords.map((kw) => (
+                      <button
+                        key={kw}
+                        type="button"
+                        className="cb-kind-chip is-on"
+                        title="点击移除关键词"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeSilentKeyword(kw);
+                        }}
+                      >
+                        {kw} ×
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </Row>
           ),
         },

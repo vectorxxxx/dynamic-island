@@ -16,6 +16,7 @@ import type {
   ClipboardWatchConfig,
   DiskCleanResponse,
   DiskScanResponse,
+  FocusSessionStatus,
   HubDecision,
   HubStatus,
   HubTask,
@@ -43,8 +44,10 @@ import { getDefaultDisabledKinds, isClipboardKindEnabled } from "./lib/clipboard
 import {
   DEFAULT_NOTIFY_CONFIG,
   NOTIFY_POLICY_VERSION,
+  evaluateNotification,
   formatNotifyHeading,
   getMsgAppKey,
+  isFocusSilencing,
   isNotificationAllowed,
   mergeKnownNotifyApps,
   recordKnownNotifyApp,
@@ -87,14 +90,24 @@ function loadNotifyConfig(): NotifyConfig {
         parsed.mode === "chat")
         ? parsed.mode
         : "ai";
+    const filterStrings = (arr: unknown) =>
+      Array.isArray(arr)
+        ? arr.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [];
+    const rawSnooze =
+      typeof parsed.snoozeUntil === "number" && Number.isFinite(parsed.snoozeUntil)
+        ? parsed.snoozeUntil
+        : null;
     const next: NotifyConfig = {
       mode,
-      allowedApps: Array.isArray(parsed.allowedApps)
-        ? parsed.allowedApps.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-        : [],
-      mutedApps: Array.isArray(parsed.mutedApps)
-        ? parsed.mutedApps.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-        : [],
+      allowedApps: filterStrings(parsed.allowedApps),
+      mutedApps: filterStrings(parsed.mutedApps),
+      silentApps: filterStrings(parsed.silentApps),
+      priorityApps: filterStrings(parsed.priorityApps),
+      silentKeywords: filterStrings(parsed.silentKeywords).slice(0, 20),
+      followWindowsFocus:
+        typeof parsed.followWindowsFocus === "boolean" ? parsed.followWindowsFocus : true,
+      snoozeUntil: rawSnooze && rawSnooze > Date.now() ? rawSnooze : null,
       showBadgeInPill:
         typeof parsed.showBadgeInPill === "boolean" ? parsed.showBadgeInPill : true,
       policyVersion: NOTIFY_POLICY_VERSION,
@@ -376,6 +389,8 @@ export default function App() {
   const [notifyAccess, setNotifyAccess] = useState<boolean | null>(null);
   const [notifyConfig, setNotifyConfig] = useState<NotifyConfig>(() => loadNotifyConfig());
   const [notifyKnownApps, setNotifyKnownApps] = useState<NotifyKnownApp[]>(() => loadNotifyKnownApps());
+  const [focusStatus, setFocusStatus] = useState<FocusSessionStatus>({ supported: false, active: false });
+  const focusStatusRef = useRef<FocusSessionStatus>(focusStatus);
   const [updateMeta, setUpdateMeta] = useState<AppUpdateMeta>({
     version: historyEntries[0].version,
     endpoint: DEFAULT_UPDATE_ENDPOINT,
@@ -1029,12 +1044,43 @@ export default function App() {
   const onMessageDismiss = (id: number) => retainMessages(m => m.id !== id);
   const onMessageDismissGroup = (appKey: string) => retainMessages(m => getMsgAppKey(m) !== appKey);
   const onMessageClearAll = () => retainMessages(() => false);
+  const onMessageMarkRead = (id: number) => {
+    setMessages((items) => items.map((m) => (m.id === id ? { ...m, read: true } : m)));
+    setQueue((items) => items.filter((p) => p.message?.id !== id));
+  };
+  const onCopyOtp = (code: string) => {
+    if (!code) return;
+    if (isTauri) {
+      void invoke("copy_text_quietly", { text: code });
+    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(code).catch(() => {});
+    }
+  };
+  const onJoinMeeting = (url: string) => {
+    if (!url) return;
+    if (isTauri) {
+      void invoke("open_url_safe", { url });
+    } else if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+  const pruneSilencedMessagePops = (cfg: NotifyConfig, focus: FocusSessionStatus) => {
+    if (!isFocusSilencing(cfg, focus)) return;
+    setQueue((items) =>
+      items.filter((p) => {
+        if (p.kind !== "message" || !p.message) return true;
+        return evaluateNotification(p.message, cfg, { focusActive: focus.active }) === "popup";
+      })
+    );
+  };
+  const onClearSnooze = () => onUpdateNotifyConfig({ snoozeUntil: null });
   const onUpdateNotifyConfig = (patch: Partial<NotifyConfig>) => {
     const next = { ...notifyConfigRef.current, ...patch, policyVersion: NOTIFY_POLICY_VERSION };
     notifyConfigRef.current = next;
     setNotifyConfig(next);
     saveNotifyConfig(next);
     retainMessages(m => isNotificationAllowed(m, next));
+    pruneSilencedMessagePops(next, focusStatusRef.current);
   };
   const onRefreshNotifyApps = async () => {
     if (!isTauri) return;
@@ -1590,11 +1636,22 @@ export default function App() {
             if (next !== prev) saveNotifyKnownApps(next);
             return next;
           });
-          if (!isNotificationAllowed(m, notifyConfigRef.current)) {
+          const delivery = evaluateNotification(m, notifyConfigRef.current, {
+            focusActive: focusStatusRef.current.active,
+          });
+          if (delivery === "block") {
             return;
           }
           setMessages((prev) => mergeIncomingMessage(prev, m));
-          firePop(buildNotifyPop(m));
+          if (delivery === "popup") {
+            firePop(buildNotifyPop(m));
+          }
+        }),
+        listen<FocusSessionStatus>("system:focus-session", (e) => {
+          const next = e.payload;
+          focusStatusRef.current = next;
+          setFocusStatus(next);
+          pruneSilencedMessagePops(notifyConfigRef.current, next);
         }),
         listen<{ granted: boolean }>("system:notify-access", (e) =>
           setNotifyAccess(e.payload.granted)
@@ -1632,13 +1689,18 @@ export default function App() {
       // The first SMTC update can precede WebView listener registration.
       void invoke("media_control", { action: "snapshot" });
 
-      const [initialAgents, initialHub, initialFlows, initialStats, initialMeta] = await Promise.all([
+      const [initialAgents, initialHub, initialFlows, initialStats, initialMeta, initialFocus] = await Promise.all([
         invoke<Session[]>("get_state"),
         invoke<HubStatus>("get_hub_status"),
         invoke<{ workflows: HubWorkflow[] }>("get_hub_workflows"),
         invoke<SystemStats>("get_system_stats"),
         invokeResult<AppUpdateMeta>("get_app_update_meta"),
+        invoke<FocusSessionStatus>("get_focus_session_status"),
       ]);
+      if (alive && initialFocus) {
+        focusStatusRef.current = initialFocus;
+        setFocusStatus(initialFocus);
+      }
       if (!alive) return;
       if (!gotLiveAgents && initialAgents) setSessions(initialAgents);
       if (!gotLiveHub && initialHub) setHub(initialHub);
@@ -2121,6 +2183,7 @@ export default function App() {
       notifyAccess={notifyAccess}
       notifyConfig={notifyConfig}
       notifyKnownApps={notifyKnownApps}
+      focusStatus={focusStatus}
       diskScan={diskScan}
       diskScanning={diskScanning}
       diskIncludeDev={diskIncludeDev}
@@ -2171,6 +2234,10 @@ export default function App() {
       onOpenImmediately={hover.open}
       onControl={onControl}
       onMessageClick={onMessageClick}
+      onMessageMarkRead={onMessageMarkRead}
+      onCopyOtp={onCopyOtp}
+      onJoinMeeting={onJoinMeeting}
+      onClearSnooze={onClearSnooze}
       onMessageDismiss={onMessageDismiss}
       onMessageDismissGroup={onMessageDismissGroup}
       onMessageClearAll={onMessageClearAll}

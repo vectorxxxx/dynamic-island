@@ -1,9 +1,9 @@
 import { createContext, useContext } from "react";
 import {
   Power, RefreshCw, Info, Copy, ListFilter, TextSelect, MousePointer2, PanelsTopLeft, Timer, ShieldCheck,
-  Bell, Play, CircleDot, BellRing, ListChecks, LayoutGrid, Gauge, Thermometer, ArrowDownUp, ChartNoAxesCombined, Network,
+  Bell, BellOff, Play, CircleDot, BellRing, ListChecks, LayoutGrid, Gauge, Thermometer, ArrowDownUp, ChartNoAxesCombined, Network,
   Terminal, Keyboard, Cable, Zap, Bot, Rocket, AlignCenterHorizontal, Monitor, Maximize,
-  Columns2, Minimize2, Tags, Clock3, Clock4, AudioLines, MoveHorizontal, Activity,
+  Columns2, Minimize2, Tags, Clock3, Clock4, AudioLines, MoveHorizontal, Activity, Focus, Filter,
 } from "lucide-react";
 
 const icons = {
@@ -29,6 +29,9 @@ const icons = {
   access: BellRing,
   range: ListChecks,
   apps: LayoutGrid,
+  focusSync: Focus,
+  snooze: BellOff,
+  silentKeywords: Filter,
   metrics: Gauge,
   sensor: Thermometer,
   pill: ArrowDownUp,

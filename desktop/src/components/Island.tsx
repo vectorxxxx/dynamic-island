@@ -13,6 +13,7 @@ import type {
   ClipboardWatchConfig,
   DiskCleanResponse,
   DiskScanResponse,
+  FocusSessionStatus,
   HubDecision,
   HubStatus,
   HubWorkflow,
@@ -81,6 +82,7 @@ interface Props {
   notifyAccess: boolean | null;
   notifyConfig: NotifyConfig;
   notifyKnownApps: NotifyKnownApp[];
+  focusStatus: FocusSessionStatus;
 
   diskScan: DiskScanResponse | null;
   diskScanning: boolean;
@@ -123,6 +125,10 @@ interface Props {
   onHoverChange: (hover: boolean) => void;
   onControl: (action: "toggle" | "next" | "prev") => void;
   onMessageClick: (m: SysMessage) => void;
+  onMessageMarkRead: (id: number) => void;
+  onCopyOtp: (code: string) => void;
+  onJoinMeeting: (url: string) => void;
+  onClearSnooze: () => void;
   onMessageDismiss: (id: number) => void;
   onMessageDismissGroup: (appKey: string) => void;
   onMessageClearAll: () => void;
@@ -318,6 +324,7 @@ export function Island(props: Props) {
         notifyAccess={props.notifyAccess}
         notifyConfig={props.notifyConfig}
         notifyKnownApps={props.notifyKnownApps}
+        focusStatus={props.focusStatus}
         updateMeta={props.updateMeta}
         updateState={props.updateState}
         clipboardConfig={props.clipboardConfig}
@@ -345,6 +352,8 @@ export function Island(props: Props) {
         workflows={props.workflows}
         media={media}
         messages={props.messages}
+        notifyConfig={props.notifyConfig}
+        focusStatus={props.focusStatus}
         pop={popStyle === "pill" ? props.pop : null}
         clipboardHint={props.clipboardHint}
         clipboardPaused={props.clipboardPaused}
@@ -387,6 +396,10 @@ export function Island(props: Props) {
         onQueryChange={setWfQuery}
         onControl={props.onControl}
         onMessageClick={props.onMessageClick}
+        onMessageMarkRead={props.onMessageMarkRead}
+        onCopyOtp={props.onCopyOtp}
+        onJoinMeeting={props.onJoinMeeting}
+        onClearSnooze={props.onClearSnooze}
         onMessageDismiss={props.onMessageDismiss}
         onMessageDismissGroup={props.onMessageDismissGroup}
         onMessageClearAll={props.onMessageClearAll}
@@ -449,6 +462,9 @@ export function Island(props: Props) {
       onClick={props.onPopClick}
       onDismiss={props.onPopDismiss}
       onHoverChange={props.onPopHoverChange}
+      onCopyOtp={props.onCopyOtp}
+      onJoinMeeting={props.onJoinMeeting}
+      onMarkRead={props.onMessageMarkRead}
     />
   );
 

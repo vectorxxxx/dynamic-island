@@ -29,6 +29,13 @@ export interface SysMessage {
   ts: number;
   count?: number; // frontend merged duplicate count
   recentTs?: number[]; // recent timestamps when identical notifications were merged
+  /** Whether marked as read inside Dynamic Island (keeps visible in list, excluded from unread badge). */
+  read?: boolean;
+}
+
+export interface FocusSessionStatus {
+  supported: boolean;
+  active: boolean;
 }
 
 export type NotifyAggregationMode = "ai" | "selected" | "all" | "chat";
@@ -38,6 +45,16 @@ export interface NotifyConfig {
   /** Manually opted-in local apps (lowercased appKey/AUMID). */
   allowedApps: string[];
   mutedApps: string[];
+  /** Apps downgraded to inbox-only (enter message panel silently without popup). */
+  silentApps?: string[];
+  /** Priority apps allowed to break through Windows Focus / snooze silencing. */
+  priorityApps?: string[];
+  /** Literal keywords (case-insensitive) that downgrade matching notifications to inbox-only. */
+  silentKeywords?: string[];
+  /** Automatically silence non-priority notification popups during Windows Focus Sessions. */
+  followWindowsFocus?: boolean;
+  /** Temporary in-island quiet mode deadline (epoch ms); null when inactive. */
+  snoozeUntil?: number | null;
   showBadgeInPill: boolean;
   /** Config policy version for one-time migration to AI-native default. */
   policyVersion?: number;

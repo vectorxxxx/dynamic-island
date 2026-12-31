@@ -1,4 +1,4 @@
-import type { NotifyConfig, NotifyKnownApp, SysMessage } from "../types";
+import type { FocusSessionStatus, NotifyConfig, NotifyKnownApp, SysMessage } from "../types";
 
 export type NotifyAppTone =
   | "ai"
@@ -8,6 +8,24 @@ export type NotifyAppTone =
   | "feishu"
   | "dingtalk"
   | "default";
+
+export type NotifyDelivery = "popup" | "inbox" | "block";
+export type NotifyAppPolicy = "popup" | "inbox" | "block";
+
+export interface NotifyEvalContext {
+  focusActive?: boolean;
+  now?: number;
+}
+
+export interface NotifyQuickMeeting {
+  url: string;
+  label: string;
+}
+
+export interface NotifyQuickActions {
+  otpCode: string | null;
+  meeting: NotifyQuickMeeting | null;
+}
 
 export interface NotifyAppMeta {
   id: NotifyAppTone;
@@ -26,6 +44,7 @@ export interface MessageGroup {
   items: SysMessage[];
   latestTs: number;
   totalCount: number;
+  unreadCount: number;
 }
 
 export const NOTIFY_POLICY_VERSION = 3;
@@ -34,6 +53,11 @@ export const DEFAULT_NOTIFY_CONFIG: NotifyConfig = {
   mode: "ai",
   allowedApps: [],
   mutedApps: [],
+  silentApps: [],
+  priorityApps: [],
+  silentKeywords: [],
+  followWindowsFocus: true,
+  snoozeUntil: null,
   showBadgeInPill: true,
   policyVersion: NOTIFY_POLICY_VERSION,
 };
@@ -234,16 +258,224 @@ export function formatNotifyHeading(
   };
 }
 
+export function isNotifySnoozed(cfg: NotifyConfig, now = Date.now()): boolean {
+  return typeof cfg.snoozeUntil === "number" && Number.isFinite(cfg.snoozeUntil) && cfg.snoozeUntil > now;
+}
+
+export function isFocusSilencing(
+  cfg: NotifyConfig,
+  focus: FocusSessionStatus | null | undefined,
+  now = Date.now()
+): boolean {
+  if (isNotifySnoozed(cfg, now)) return true;
+  return cfg.followWindowsFocus !== false && Boolean(focus?.supported && focus?.active);
+}
+
+export function isPriorityApp(
+  m: Pick<SysMessage, "app" | "aumid">,
+  cfg: NotifyConfig
+): boolean {
+  const key = getMsgAppKey(m);
+  return (cfg.priorityApps || []).some((k) => k.toLowerCase() === key);
+}
+
+export function isSilentApp(
+  m: Pick<SysMessage, "app" | "aumid">,
+  cfg: NotifyConfig
+): boolean {
+  const key = getMsgAppKey(m);
+  return (cfg.silentApps || []).some((k) => k.toLowerCase() === key);
+}
+
+export function matchesSilentKeyword(
+  m: Pick<SysMessage, "title" | "body">,
+  cfg: NotifyConfig
+): boolean {
+  const keywords = (cfg.silentKeywords || [])
+    .map((k) => k.trim().toLowerCase())
+    .filter((k) => k.length > 0);
+  if (keywords.length === 0) return false;
+  const haystack = `${m.title || ""}\n${m.body || ""}`.toLowerCase();
+  return keywords.some((kw) => haystack.includes(kw));
+}
+
+export function evaluateNotification(
+  m: Pick<SysMessage, "app" | "aumid" | "title" | "body">,
+  cfg: NotifyConfig,
+  ctx: NotifyEvalContext = {}
+): NotifyDelivery {
+  if (!isNotificationAllowed(m, cfg)) {
+    return "block";
+  }
+  if (isSilentApp(m, cfg) || matchesSilentKeyword(m, cfg)) {
+    return "inbox";
+  }
+  const now = ctx.now ?? Date.now();
+  const quietMode =
+    isNotifySnoozed(cfg, now) ||
+    (cfg.followWindowsFocus !== false && Boolean(ctx.focusActive));
+  if (quietMode && !isPriorityApp(m, cfg)) {
+    return "inbox";
+  }
+  return "popup";
+}
+
+export function getAppNotifyPolicy(
+  app: NotifyKnownApp,
+  cfg: NotifyConfig
+): NotifyAppPolicy {
+  const sample = { app: app.label, aumid: app.appKey };
+  if (!isNotificationAllowed(sample, cfg)) return "block";
+  if (isSilentApp(sample, cfg)) return "inbox";
+  return "popup";
+}
+
+export function setAppNotifyPolicy(
+  cfg: NotifyConfig,
+  app: NotifyKnownApp,
+  policy: NotifyAppPolicy
+): Partial<NotifyConfig> {
+  const key = app.appKey.toLowerCase();
+  const allowed = new Set((cfg.allowedApps || []).map((k) => k.toLowerCase()));
+  const muted = new Set((cfg.mutedApps || []).map((k) => k.toLowerCase()));
+  const silent = new Set((cfg.silentApps || []).map((k) => k.toLowerCase()));
+  const priority = new Set((cfg.priorityApps || []).map((k) => k.toLowerCase()));
+  const meta = getNotifyAppMeta(app.label, app.appKey);
+  const auto =
+    cfg.mode === "all" ||
+    (cfg.mode === "ai" && meta.isAi) ||
+    (cfg.mode === "chat" && meta.isChat);
+
+  if (policy === "block") {
+    silent.delete(key);
+    priority.delete(key);
+    if (auto) muted.add(key);
+    else allowed.delete(key);
+  } else {
+    muted.delete(key);
+    if (!auto) allowed.add(key);
+    if (policy === "inbox") {
+      silent.add(key);
+      priority.delete(key);
+    } else {
+      silent.delete(key);
+    }
+  }
+
+  return {
+    allowedApps: [...allowed],
+    mutedApps: [...muted],
+    silentApps: [...silent],
+    priorityApps: [...priority],
+  };
+}
+
+export function togglePriorityApp(
+  cfg: NotifyConfig,
+  appKey: string
+): Partial<NotifyConfig> {
+  const key = appKey.toLowerCase();
+  const priority = new Set((cfg.priorityApps || []).map((k) => k.toLowerCase()));
+  const silent = new Set((cfg.silentApps || []).map((k) => k.toLowerCase()));
+  if (priority.has(key)) {
+    priority.delete(key);
+  } else {
+    priority.add(key);
+    silent.delete(key);
+  }
+  return {
+    priorityApps: [...priority],
+    silentApps: [...silent],
+  };
+}
+
+const OTP_CONTEXT_RE =
+  /(验证码|校验码|动态码|登录码|安全码|确认码|短信码|一次性密码|verification\s*code|security\s*code|passcode|auth\s*code|one[-\s]?time|\botp\b)/i;
+const OTP_EXCLUDE_PREFIX_RE =
+  /(订单号?|单号|运单号?|快递单号?|流水号|编号|交易号|工单号?|金额|余额|尾号|手机尾号|第|满|减|共|￥|¥|\$|RMB|CNY)\s*[:：#]?\s*$/i;
+const OTP_EXCLUDE_SUFFIX_RE = /^\s*(元|块|分|秒|分钟|小时|天|件|条|人|次|%|折|GB|MB|KB)/i;
+
+export function extractOtpCode(text: string): string | null {
+  if (!text || !OTP_CONTEXT_RE.test(text)) return null;
+  const candidates = new Set<string>();
+  const re = /(?<![A-Za-z0-9])(\d{4,8})(?![A-Za-z0-9])/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const code = match[1];
+    const start = match.index;
+    const end = start + code.length;
+    const before = text.slice(Math.max(0, start - 16), start);
+    const after = text.slice(end, Math.min(text.length, end + 8));
+    if (OTP_EXCLUDE_PREFIX_RE.test(before)) continue;
+    if (OTP_EXCLUDE_SUFFIX_RE.test(after)) continue;
+    // Skip obvious years like 2024 / 2025 / 2026 when followed by date separator
+    if (/^(19|20)\d{2}$/.test(code) && /^\s*[-/.年]/.test(after)) continue;
+    candidates.add(code);
+  }
+  return candidates.size === 1 ? [...candidates][0] : null;
+}
+
+const MEETING_HOSTS: ReadonlyArray<{ suffix: string; label: string }> = [
+  { suffix: "meeting.tencent.com", label: "腾讯会议" },
+  { suffix: "voovmeeting.com", label: "VooV 会议" },
+  { suffix: "vc.feishu.cn", label: "飞书会议" },
+  { suffix: "meetings.feishu.cn", label: "飞书会议" },
+  { suffix: "vc.larksuite.com", label: "Lark 会议" },
+  { suffix: "meeting.dingtalk.com", label: "钉钉会议" },
+  { suffix: "meeting.work.weixin.qq.com", label: "企微会议" },
+  { suffix: "teams.microsoft.com", label: "Teams" },
+  { suffix: "teams.live.com", label: "Teams" },
+  { suffix: "zoom.us", label: "Zoom" },
+  { suffix: "meet.google.com", label: "Google Meet" },
+  { suffix: "webex.com", label: "Webex" },
+];
+
+export function extractMeetingLink(text: string): NotifyQuickMeeting | null {
+  if (!text) return null;
+  const matches = text.match(/https:\/\/[^\s<>"'`）)】》」]+/gi);
+  if (!matches) return null;
+  for (const raw of matches) {
+    const cleaned = raw.replace(/[.,;:!?，。；：！？]+$/, "");
+    let parsed: URL;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== "https:") continue;
+    const host = parsed.hostname.toLowerCase();
+    const matched = MEETING_HOSTS.find(
+      (item) => host === item.suffix || host.endsWith(`.${item.suffix}`)
+    );
+    if (matched) {
+      return { url: parsed.toString(), label: matched.label };
+    }
+  }
+  return null;
+}
+
+export function extractNotifyQuickActions(
+  m: Pick<SysMessage, "title" | "body">
+): NotifyQuickActions {
+  const combined = `${m.title || ""}\n${m.body || ""}`.trim();
+  return {
+    otpCode: extractOtpCode(combined),
+    meeting: extractMeetingLink(combined),
+  };
+}
+
 export function aggregateMessages(messages: SysMessage[]): MessageGroup[] {
   const map = new Map<string, MessageGroup>();
   for (const m of messages) {
     const appKey = getMsgAppKey(m);
     const meta = getNotifyAppMeta(m.app, m.aumid);
     const itemCount = m.count ?? 1;
+    const unreadInc = m.read ? 0 : itemCount;
     const existing = map.get(appKey);
     if (existing) {
       existing.items.push(m);
       existing.totalCount += itemCount;
+      existing.unreadCount += unreadInc;
       if (m.ts > existing.latestTs) existing.latestTs = m.ts;
     } else {
       map.set(appKey, {
@@ -253,6 +485,7 @@ export function aggregateMessages(messages: SysMessage[]): MessageGroup[] {
         items: [m],
         latestTs: m.ts,
         totalCount: itemCount,
+        unreadCount: unreadInc,
       });
     }
   }
@@ -268,8 +501,8 @@ export function getPillNotifySummary(
   messages: SysMessage[]
 ): { label: string; tone: NotifyAppTone; count: number; title: string } | null {
   if (!messages.length) return null;
-  const groups = aggregateMessages(messages);
-  const total = groups.reduce((sum, g) => sum + g.totalCount, 0);
+  const groups = aggregateMessages(messages).filter((g) => g.unreadCount > 0);
+  const total = groups.reduce((sum, g) => sum + g.unreadCount, 0);
   if (total <= 0) return null;
   if (groups.length === 1) {
     const only = groups[0];
@@ -281,7 +514,7 @@ export function getPillNotifySummary(
       title: `${only.appLabel} · ${total} 条未读通知`,
     };
   }
-  const summary = groups.map((g) => `${g.appLabel} ${g.totalCount}`).join(" / ");
+  const summary = groups.map((g) => `${g.appLabel} ${g.unreadCount}`).join(" / ");
   return {
     label: `消息 ${total}`,
     tone: "default",

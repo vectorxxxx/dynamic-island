@@ -7,10 +7,7 @@
 //! + `GetNotificationsAsync` work fine. The user must grant "notification access"
 //! in Windows Settings the first time.
 
-#[cfg(windows)]
 use tauri::{AppHandle, Emitter};
-#[cfg(not(windows))]
-use tauri::AppHandle;
 
 #[cfg(windows)]
 use std::collections::HashMap;
@@ -19,6 +16,50 @@ use std::time::Duration;
 
 #[cfg(windows)]
 const POLL: Duration = Duration::from_millis(1500);
+
+const FOCUS_SESSION_EVENT: &str = "system:focus-session";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusSessionStatus {
+    pub supported: bool,
+    pub active: bool,
+}
+
+impl FocusSessionStatus {
+    const UNAVAILABLE: Self = Self {
+        supported: false,
+        active: false,
+    };
+
+    #[cfg(any(windows, test))]
+    fn update(&mut self, status: Self) -> bool {
+        std::mem::replace(self, status) != status
+    }
+}
+
+pub fn read_focus_session_status() -> FocusSessionStatus {
+    #[cfg(windows)]
+    {
+        use windows::UI::Shell::FocusSessionManager;
+
+        if let Ok(true) = FocusSessionManager::IsSupported() {
+            if let Ok(active) = FocusSessionManager::GetDefault().and_then(|m| m.IsFocusActive()) {
+                return FocusSessionStatus {
+                    supported: true,
+                    active,
+                };
+            }
+        }
+    }
+
+    FocusSessionStatus::UNAVAILABLE
+}
+
+#[tauri::command]
+pub fn get_focus_session_status() -> FocusSessionStatus {
+    read_focus_session_status()
+}
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +214,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn focus_session_status_serializes_for_frontend() {
+        let status = FocusSessionStatus {
+            supported: true,
+            active: false,
+        };
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            serde_json::json!({ "supported": true, "active": false })
+        );
+    }
+
+    #[test]
+    fn focus_session_status_detects_only_changes() {
+        let mut last = FocusSessionStatus::UNAVAILABLE;
+        let inactive = FocusSessionStatus {
+            supported: true,
+            active: false,
+        };
+        let active = FocusSessionStatus {
+            active: true,
+            ..inactive
+        };
+
+        assert!(!last.update(FocusSessionStatus::UNAVAILABLE));
+        assert!(last.update(inactive));
+        assert!(!last.update(inactive));
+        assert!(last.update(active));
+        assert!(!last.update(active));
+        assert!(last.update(inactive));
+        assert!(last.update(FocusSessionStatus::UNAVAILABLE));
+    }
+
+    #[test]
     fn label_prefers_display_and_skips_placeholders() {
         assert_eq!(derive_label("suite!Tool", " 显示名 "), "显示名");
         assert_eq!(derive_label(r"suite\Tool!42.{12345678-abcd-1234-abcd-123456789abc}", ""), "Tool");
@@ -229,6 +303,23 @@ fn run(app: AppHandle) {
 
     unsafe {
         let _ = CoIncrementMTAUsage();
+    }
+
+    let mut last_focus = read_focus_session_status();
+    let _ = app.emit(FOCUS_SESSION_EVENT, last_focus);
+    // RequestAccessAsync may wait for user input, so poll focus independently.
+    let focus_app = app.clone();
+    let focus_worker = std::thread::Builder::new()
+        .name("sys-focus".into())
+        .spawn(move || loop {
+            std::thread::sleep(POLL);
+            let status = read_focus_session_status();
+            if last_focus.update(status) {
+                let _ = focus_app.emit(FOCUS_SESSION_EVENT, status);
+            }
+        });
+    if let Err(error) = focus_worker {
+        eprintln!("[island] failed to spawn focus session listener: {error}");
     }
 
     let listener = match UserNotificationListener::Current() {
@@ -363,4 +454,6 @@ fn extract(n: &windows::UI::Notifications::UserNotification) -> (String, String,
 }
 
 #[cfg(not(windows))]
-fn run(_app: AppHandle) {}
+fn run(app: AppHandle) {
+    let _ = app.emit(FOCUS_SESSION_EVENT, read_focus_session_status());
+}

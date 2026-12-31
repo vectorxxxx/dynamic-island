@@ -4,10 +4,12 @@ import type {
   ClipboardHint,
   DiskCleanResponse,
   DiskScanResponse,
+  FocusSessionStatus,
   HubDecision,
   HubStatus,
   HubWorkflow,
   MediaInfo,
+  NotifyConfig,
   Pop,
   QuickToolId,
   Session,
@@ -26,7 +28,13 @@ import {
   isDryRunTask,
   tempSourceLabel,
 } from "../lib/format";
-import { aggregateMessages, formatNotifyHeading } from "../lib/notifications";
+import {
+  aggregateMessages,
+  extractNotifyQuickActions,
+  formatNotifyHeading,
+  isFocusSilencing,
+  isNotifySnoozed,
+} from "../lib/notifications";
 import { AgentActivity } from "./AgentActivity";
 import { ClipboardBanner } from "./ClipboardPill";
 import { DiskCleanupPanel, warmDisk, warmSettings } from "./lazyPanels";
@@ -58,6 +66,8 @@ interface Props {
   workflows: HubWorkflow[];
   media: MediaInfo | null;
   messages: SysMessage[];
+  notifyConfig?: NotifyConfig;
+  focusStatus?: FocusSessionStatus;
   pop: Pop | null;
   clipboardHint: ClipboardHint | null;
   clipboardPaused: boolean;
@@ -100,6 +110,10 @@ interface Props {
   onQueryChange: (q: string) => void;
   onControl: (action: "toggle" | "next" | "prev") => void;
   onMessageClick: (m: SysMessage) => void;
+  onMessageMarkRead?: (id: number) => void;
+  onCopyOtp?: (code: string) => void;
+  onJoinMeeting?: (url: string) => void;
+  onClearSnooze?: () => void;
   onMessageDismiss: (id: number) => void;
   onMessageDismissGroup: (appKey: string) => void;
   onMessageClearAll: () => void;
@@ -137,6 +151,8 @@ export function ExpandedPanel({
   workflows,
   media,
   messages,
+  notifyConfig,
+  focusStatus,
   pop,
   clipboardHint,
   clipboardPaused,
@@ -179,6 +195,10 @@ export function ExpandedPanel({
   onQueryChange,
   onControl,
   onMessageClick,
+  onMessageMarkRead,
+  onCopyOtp,
+  onJoinMeeting,
+  onClearSnooze,
   onMessageDismiss,
   onMessageDismissGroup,
   onMessageClearAll,
@@ -233,11 +253,18 @@ export function ExpandedPanel({
 
   const [expandedMsgGroups, setExpandedMsgGroups] = useState<Record<string, boolean>>({});
   const [expandedTaskGroups, setExpandedTaskGroups] = useState<Record<string, boolean>>({});
+  const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const messageGroups = useMemo(() => aggregateMessages(messages), [messages]);
   const totalMessageCount = useMemo(
     () => messageGroups.reduce((sum, g) => sum + g.totalCount, 0),
     [messageGroups]
   );
+  const unreadMessageCount = useMemo(
+    () => messageGroups.reduce((sum, g) => sum + g.unreadCount, 0),
+    [messageGroups]
+  );
+  const isSnoozed = notifyConfig ? isNotifySnoozed(notifyConfig, now) : false;
+  const isQuiet = notifyConfig ? isFocusSilencing(notifyConfig, focusStatus, now) : false;
   const toggleMsgGroup = (appKey: string) => {
     setExpandedMsgGroups((prev) => ({ ...prev, [appKey]: !prev[appKey] }));
   };
@@ -925,26 +952,62 @@ export function ExpandedPanel({
           )}
 
           {/* 系统消息（同内容合并计数 + 同应用苹果式折叠堆叠） */}
-          {messageGroups.length > 0 && (
+          {(messageGroups.length > 0 || isQuiet) && (
             <>
               <div className="hr" />
               <section className="hub-section">
                 <div className="section-head">
                   <div className="section-label">
-                    系统通知 · {totalMessageCount} 条
+                    系统通知
+                    {totalMessageCount > 0 ? (
+                      unreadMessageCount < totalMessageCount
+                        ? ` · 未读 ${unreadMessageCount} / 共 ${totalMessageCount} 条`
+                        : ` · ${totalMessageCount} 条`
+                    ) : ""}
                     {messageGroups.length > 1 ? `（${messageGroups.length} 个应用）` : ""}
+                    {isQuiet && (
+                      <span
+                        className="notify-quiet-pill"
+                        title={
+                          isSnoozed && notifyConfig?.snoozeUntil
+                            ? `限时静音中，至 ${formatTime(new Date(notifyConfig.snoozeUntil))}`
+                            : "Windows 专注会话中，非优先通知自动静默入面板"
+                        }
+                      >
+                        {isSnoozed && notifyConfig?.snoozeUntil
+                          ? `静音至 ${formatTime(new Date(notifyConfig.snoozeUntil))}`
+                          : "专注静音"}
+                      </span>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="section-clear-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onMessageClearAll();
-                    }}
-                  >
-                    清空
-                  </button>
+                  <div className="section-head-actions">
+                    {isSnoozed && onClearSnooze && (
+                      <button
+                        type="button"
+                        className="section-clear-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onClearSnooze();
+                        }}
+                      >
+                        恢复弹窗
+                      </button>
+                    )}
+                    {messageGroups.length > 0 && (
+                      <button
+                        type="button"
+                        className="section-clear-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onMessageClearAll();
+                        }}
+                      >
+                        清空
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {messageGroups.length > 0 && (
                 <div className="msg-list">
                   <AnimatePresence initial={false}>
                     {messageGroups.map((g) => {
@@ -966,6 +1029,7 @@ export function ExpandedPanel({
                           <div className="msg-app">
                             {appLabel}
                             {detailTitle ? <span className="msg-title"> · {detailTitle}</span> : null}
+                            {m.read ? <span className="msg-read-tag">已读</span> : null}
                             {(m.count ?? 1) > 1 ? (
                               <span
                                 className="msg-count-badge"
@@ -983,6 +1047,47 @@ export function ExpandedPanel({
                           </div>
                         );
                       };
+                      const renderMsgActions = (m: SysMessage) => {
+                        const qa = extractNotifyQuickActions(m);
+                        const canMarkRead = Boolean(!m.read && onMessageMarkRead);
+                        if (!(qa.otpCode && onCopyOtp) && !(qa.meeting && onJoinMeeting) && !canMarkRead) {
+                          return null;
+                        }
+                        return (
+                          <div className="msg-quick-actions" onClick={(e) => e.stopPropagation()}>
+                            {qa.otpCode && onCopyOtp && (
+                              <button
+                                type="button"
+                                className="msg-quick-btn is-accent"
+                                onClick={() => {
+                                  onCopyOtp(qa.otpCode!);
+                                  setCopiedMsgId(m.id);
+                                }}
+                              >
+                                {copiedMsgId === m.id ? "已复制" : `复制 ${qa.otpCode}`}
+                              </button>
+                            )}
+                            {qa.meeting && onJoinMeeting && (
+                              <button
+                                type="button"
+                                className="msg-quick-btn is-accent"
+                                onClick={() => onJoinMeeting(qa.meeting!.url)}
+                              >
+                                加入{qa.meeting.label}
+                              </button>
+                            )}
+                            {canMarkRead && (
+                              <button
+                                type="button"
+                                className="msg-quick-btn"
+                                onClick={() => onMessageMarkRead?.(m.id)}
+                              >
+                                标为已读
+                              </button>
+                            )}
+                          </div>
+                        );
+                      };
 
                       if (!isGrouped || !isOpen) {
                         return (
@@ -995,7 +1100,7 @@ export function ExpandedPanel({
                             exit={{ opacity: 0, scale: 0.96 }}
                           >
                             <div
-                              className="msg-row"
+                              className={`msg-row${head.read ? " is-read" : ""}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onMessageClick(head);
@@ -1006,6 +1111,7 @@ export function ExpandedPanel({
                               <div className="msg-info">
                                 {renderMsgTitle(head)}
                                 {head.body ? <div className="msg-body">{head.body}</div> : null}
+                                {renderMsgActions(head)}
                               </div>
                               {isGrouped && (
                                 <button
@@ -1078,7 +1184,7 @@ export function ExpandedPanel({
                           {g.items.map((m) => (
                             <div
                               key={m.id}
-                              className="msg-row msg-row-sub"
+                              className={`msg-row msg-row-sub${m.read ? " is-read" : ""}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onMessageClick(m);
@@ -1089,6 +1195,7 @@ export function ExpandedPanel({
                               <div className="msg-info">
                                 {renderMsgTitle(m)}
                                 {m.body ? <div className="msg-body">{m.body}</div> : null}
+                                {renderMsgActions(m)}
                               </div>
                               <span className="msg-time">{formatElapsed(now - m.ts)}</span>
                               <button
@@ -1109,6 +1216,7 @@ export function ExpandedPanel({
                     })}
                   </AnimatePresence>
                 </div>
+                )}
               </section>
             </>
           )}

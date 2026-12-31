@@ -235,6 +235,7 @@ pub fn run() {
             quit_app,
             activate_app,
             notifications::list_notify_apps,
+            notifications::get_focus_session_status,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
