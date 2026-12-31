@@ -25,12 +25,17 @@ fn main() {
     let path = route(mode.as_deref());
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
-    let body = payload(
+    let mut body = payload(
         path,
         event.as_deref().or(mode
             .as_deref()
             .filter(|m| !matches!(*m, "codex" | "claude" | "antigravity"))),
         &raw,
+    );
+    attach_terminal_key(
+        path,
+        &mut body,
+        std::env::var("DYNAMIC_ISLAND_TERMINAL_KEY").ok().as_deref(),
     );
     forward(
         "http://127.0.0.1:8787",
@@ -39,6 +44,16 @@ fn main() {
         std::env::var("DYNAMIC_ISLAND_TOKEN").ok().as_deref(),
         std::io::stdout(),
     );
+}
+
+// Only a child of the desktop launcher inherits this short-lived association.
+// Never accept a run ID or terminal key from the hook's input JSON.
+fn attach_terminal_key(path: &str, body: &mut Value, key: Option<&str>) {
+    if path == "/hook/codex" {
+        if let Some(key) = key.filter(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+            body["terminalKey"] = Value::String(key.to_owned());
+        }
+    }
 }
 
 fn forward(base: &str, path: &str, body: Value, token: Option<&str>, mut output: impl Write) {
@@ -149,6 +164,21 @@ fn extract_command(value: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_local_codex_child_can_attach_the_terminal_link() {
+        let raw = r#"{"session_id":"thread","terminalKey":"untrusted","runId":"untrusted"}"#;
+        let mut body = payload("/hook/codex", Some("Stop"), raw);
+        attach_terminal_key("/hook/codex", &mut body, None);
+        assert!(body.get("terminalKey").is_none());
+        assert!(body.get("runId").is_none());
+        let key = "abcdef123456abcdef123456";
+        attach_terminal_key("/hook/claude", &mut body, Some(key));
+        attach_terminal_key("/hook/codex", &mut body, Some("invalid"));
+        assert!(body.get("terminalKey").is_none());
+        attach_terminal_key("/hook/codex", &mut body, Some(key));
+        assert_eq!(body["terminalKey"], key);
+    }
 
     #[test]
     fn routes_and_auth() {

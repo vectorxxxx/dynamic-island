@@ -1,0 +1,42 @@
+.pop-session-action {
+  flex: none;
+  min-height: 24px;
+  padding: 3px 8px;
+  border: 1px solid rgba(96, 165, 250, 0.32);
+  border-radius: 999px;
+  background: rgba(96, 165, 250, 0.18);
+  color: #dbeafe;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pop-session-action:hover {
+  background: rgba(96, 165, 250, 0.32);
+}
+
+.pop-session-action:focus-visible {
+  outline: 2px solid #8cc8ff;
+  outline-offset: 1px;
+}
+
+.pop-peek.is-compact .pop-session-action {
+  padding-inline: 6px;
+}
+
+.pop-peek-done:has(.pop-session-action) .pop-peek-done-title,
+.pop-toast:has(.pop-session-action) .pop-toast-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pop-peek-done:has(.pop-session-action) .pop-peek-done-text,
+.pop-toast:has(.pop-session-action) .pop-toast-text {
+  flex: none;
+  max-width: 45%;
+}

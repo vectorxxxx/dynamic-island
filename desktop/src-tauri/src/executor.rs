@@ -1,3 +1,4 @@
+use crate::session_window;
 use serde_json::Value;
 use std::{
     env,
@@ -14,6 +15,7 @@ struct LaunchPlan {
     task_text: String,
     context: Option<Value>,
     title: String,
+    terminal_caption: Option<String>,
     workflow_id: String,
     source: String,
     run_id: String,
@@ -68,6 +70,7 @@ fn build_launch_plan(
         task_text,
         context,
         title: workflow["title"].as_str().ok_or("缺少标题")?.into(),
+        terminal_caption: None,
         workflow_id: workflow["id"].as_str().ok_or("缺少工作流编号")?.into(),
         source: String::new(),
         run_id: String::new(),
@@ -96,11 +99,13 @@ pub(crate) fn spawn_from_launch(w: &Value, b: &Value, id: &str) -> Result<u32, S
     let id = id.to_owned();
     std::thread::spawn(move || {
         let result = child.wait();
+        session_window::forget(&id);
+        let shared = app.state::<std::sync::Arc<crate::state::Shared>>();
+        crate::agents::emit_state(&shared, app);
         if let Err(e) = result {
             eprintln!("等待终端退出失败 {e}");
             return;
         }
-        let shared = app.state::<std::sync::Arc<crate::state::Shared>>();
         let mut hub = shared.hub.lock().unwrap();
         if hub.terminal_closed(&id, pid) {
             crate::server::publish(app, hub.status());
@@ -115,6 +120,12 @@ fn quote(s: &str) -> String {
 
 fn script(plan: &LaunchPlan, task: &Path, ctx: &Path, work: &Path) -> String {
     let path = |p: &Path| quote(&p.to_string_lossy());
+    let title_option = if plan.terminal_caption.is_some() {
+        // Keep the one-run caption intact without changing the user's Codex settings.
+        " -c 'tui.terminal_title=[]'"
+    } else {
+        ""
+    };
     let cleanup = if plan.context.is_some() {
         format!(
             "Remove-Item -LiteralPath {} -Force -ErrorAction SilentlyContinue",
@@ -135,7 +146,7 @@ try {{
     $codex = Get-Command codex -ErrorAction Stop
     # 保留交互式终端，不把原生输出重定向到管道。
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    & $codex.Source -C $workDir $task
+    & $codex.Source{title_option} -C $workDir $task
     $eventData.exitCode = [int]$LASTEXITCODE
     if ($LASTEXITCODE -eq 0) {{
         $eventData.state = 'done'
@@ -156,6 +167,7 @@ try {{
 }} catch {{
     $eventData.error = "Codex 执行异常：$($_.Exception.Message)"
 }} finally {{
+    Remove-Item Env:DYNAMIC_ISLAND_TERMINAL_KEY -ErrorAction SilentlyContinue
     if ($eventData.state -eq 'error') {{
         if ($eventData.exitCode -eq 429 -or $eventData.error -match $limitPattern) {{
             $eventData.error = 'Codex 请求受限或额度不足，请检查用量后重试'
@@ -189,7 +201,7 @@ try {{
         workflow = quote(&plan.workflow_id),
         source = quote(&plan.source),
         title = quote(&plan.title),
-        caption = quote(&format!("Codex · {}", plan.title)),
+        caption = quote(&plan.terminal_caption.clone().unwrap_or_else(|| format!("Codex · {}", plan.title))),
         task = path(task),
         work = path(work)
     )
@@ -213,6 +225,13 @@ fn spawn_workflow(mut plan: LaunchPlan) -> Result<std::process::Child, String> {
         .filter(|p| p.is_absolute() && p.is_dir())
         .ok_or("请设置有效的工作目录或用户目录")?;
     let temp = env::temp_dir();
+    plan.terminal_caption = session_window::new_marker()
+        .map(|marker| session_window::caption(&plan.title, &marker));
+    // A second, private association travels only to this terminal's child Hooks.
+    // Neither the visible title nor a public run ID can claim the session.
+    let hook_key = session_window::new_marker()
+        .zip(session_window::new_marker())
+        .map(|(a, b)| a + &b);
     let id = &plan.run_id;
     let task = temp.join(format!("dynamic-island-task-{id}.txt"));
     let ctx = temp.join(format!("dynamic-island-ctx-{id}.json"));
@@ -233,6 +252,10 @@ fn spawn_workflow(mut plan: LaunchPlan) -> Result<std::process::Child, String> {
         write(&task, &plan.task_text)?;
         write(&ps, &script(&plan, &task, &ctx, &work))?;
         let mut cmd = Command::new("powershell.exe");
+        cmd.env_remove("DYNAMIC_ISLAND_TERMINAL_KEY");
+        if let Some(key) = &hook_key {
+            cmd.env("DYNAMIC_ISLAND_TERMINAL_KEY", key);
+        }
         configure_terminal(&mut cmd, env::var("TERM").ok().as_deref());
         #[cfg(windows)]
         {
@@ -251,6 +274,9 @@ fn spawn_workflow(mut plan: LaunchPlan) -> Result<std::process::Child, String> {
         .arg(&ps)
         .spawn()
     })();
+    if let (Ok(child), Some(caption)) = (&result, &plan.terminal_caption) {
+        session_window::track(&plan.run_id, child, caption, hook_key.as_deref());
+    }
     result.map_err(|e| {
         for file in created {
             let _ = fs::remove_file(file);
@@ -308,6 +334,12 @@ mod tests {
         let guard =
             "if ($env:TERM -eq 'dumb') { Remove-Item Env:TERM -ErrorAction SilentlyContinue }";
         assert!(code.find(guard).unwrap() < code.find("& $codex.Source").unwrap());
+        let mut linked = p;
+        linked.terminal_caption = Some("Codex · test's [ABCDEF123456]".into());
+        let code = script(&linked, Path::new("task"), Path::new("ctx"), Path::new("work"));
+        assert!(code.contains("WindowTitle = 'Codex · test''s [ABCDEF123456]'"));
+        assert!(code.contains("& $codex.Source -c 'tui.terminal_title=[]' -C $workDir $task"));
+        assert!(code.contains("Remove-Item Env:DYNAMIC_ISLAND_TERMINAL_KEY"));
         for name in ["../evil", "", "UP", "a_b"] {
             w["skill"] = json!(name);
             assert!(build_launch_plan(&w, None, None, None).is_err());

@@ -4,10 +4,41 @@ import { motion, useReducedMotion } from "framer-motion";
 import type { Pop, PopKind } from "../types";
 import { formatTime } from "../lib/format";
 import { extractNotifyQuickActions, getNotifyAppMeta } from "../lib/notifications";
+import { sessionReturnActions } from "../lib/sessionReturn";
 import { AlertTriangleIcon, BellIcon, CheckIcon, CloseIcon } from "./icons";
+import "./pop-session-action.css";
 
 export const POP_CARD_W = 408;
 export const POP_CARD_COMPACT_W = 336;
+
+function returnAction(pop: Pop) {
+  if (pop.kind === "message" || (pop.kind === "attention" && pop.title.startsWith("待确认"))) return null;
+  return pop.returnTarget === "codex" || pop.returnTarget === "terminal"
+    ? sessionReturnActions[pop.returnTarget]
+    : null;
+}
+
+export function PopSessionAction({ pop, onClick }: Pick<PopPeekProps, "pop" | "onClick">) {
+  const action = returnAction(pop);
+  if (!action) return null;
+  return (
+    <button
+      type="button"
+      className="pop-session-action"
+      title={action.title}
+      aria-label={`${action.label} · ${action.title}`}
+      onKeyDown={(e) => {
+        if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.detail <= 1) onClick();
+      }}
+    >
+      {action.label}
+    </button>
+  );
+}
 
 function renderBadge(kind: PopKind, monogram?: string | null, compact = false) {
   if (kind === "error") {
@@ -90,9 +121,11 @@ export function PopPeek({
     sourceLabel.trim().toLowerCase() !== pop.title.trim().toLowerCase();
   const timeText = formatTime(new Date(pop.ts || now));
   const durationMs = pop.durationMs && pop.durationMs > 0 ? pop.durationMs : isDone ? 3000 : 5000;
-  const clickable =
+  const sessionAction = returnAction(pop);
+  const appOrApproval =
     (isMessage && !!pop.aumid) ||
     (pop.kind === "attention" && pop.title.startsWith("待确认"));
+  const clickable = !!sessionAction || appOrApproval;
   const badgeToneClass = isMessage && appMeta ? ` tone-${appMeta.tone}` : "";
   const contentKey = pop.id;
   const titleHint = pop.text ? `${pop.title} · ${pop.text}` : pop.title;
@@ -104,7 +137,7 @@ export function PopPeek({
         className={`pop-peek pop-peek-done pop-done${compactClass}`}
         role="status"
         aria-live="polite"
-        title={titleHint}
+        title={sessionAction?.title ?? titleHint}
         onMouseEnter={() => {
           onHoverChange(true);
         }}
@@ -113,7 +146,8 @@ export function PopPeek({
         }}
         onClick={(e) => {
           e.stopPropagation();
-          onDismiss();
+          if (!sessionAction) onDismiss();
+          else if (e.detail <= 1) onClick();
         }}
       >
         <span className="pop-peek-badge is-done" aria-hidden>
@@ -134,6 +168,7 @@ export function PopPeek({
           </motion.div>
         </div>
         {waiting}
+        <PopSessionAction pop={pop} onClick={onClick} />
         <button
           type="button"
           className="pop-peek-close"
@@ -162,7 +197,7 @@ export function PopPeek({
       data-pop-kind={pop.kind}
       role={pop.kind === "error" ? "alert" : "status"}
       aria-live={pop.kind === "error" ? "assertive" : "polite"}
-      title={clickable ? `${titleHint}（点击直达）` : titleHint}
+      title={sessionAction?.title ?? (appOrApproval ? `${titleHint}（点击直达）` : titleHint)}
       onMouseEnter={() => {
         onHoverChange(true);
       }}
@@ -171,7 +206,7 @@ export function PopPeek({
       }}
       onClick={(e) => {
         e.stopPropagation();
-        onClick();
+        if (!sessionAction || e.detail <= 1) onClick();
       }}
     >
       <span
@@ -220,7 +255,7 @@ export function PopPeek({
                     {expanded ? "收起" : "展开"}
                   </button>
                 ) : null}
-                <span className="pop-peek-time">{timeText}</span>
+                {!sessionAction && <span className="pop-peek-time">{timeText}</span>}
               </div>
               {expanded && pop.text ? (
                 <div className="pop-peek-body is-expanded">{pop.text}</div>
@@ -299,7 +334,7 @@ export function PopPeek({
               {pop.progress != null && (
                 <progress className="pop-transfer" aria-label="任务进度" value={pop.progress} max={100} />
               )}
-              {(long || clickable || hasQuickActions) && (
+              {(long || appOrApproval || hasQuickActions) && (
                 <div className="pop-actions" onClick={e => e.stopPropagation()}>
                   {quickActions.otpCode && onCopyOtp && (
                     <button
@@ -340,7 +375,7 @@ export function PopPeek({
                     onClick={() => setExpandedId(expanded ? null : pop.id ?? null)}>
                     {expanded ? "收起" : "展开全文"}
                   </button>}
-                  {clickable && <button type="button" onClick={onClick}>{isMessage ? "打开应用" : "查看审批"}</button>}
+                  {appOrApproval && <button type="button" onClick={onClick}>{isMessage ? "打开应用" : "查看审批"}</button>}
                 </div>
               )}
             </>
@@ -348,6 +383,7 @@ export function PopPeek({
         </motion.div>
       </div>
 
+      <PopSessionAction pop={pop} onClick={onClick} />
       <button
         type="button"
         className="pop-peek-close"

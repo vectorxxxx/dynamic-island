@@ -40,6 +40,7 @@ import type {
   View,
 } from "./types";
 import { invoke, invokeResult, isTauri, listen } from "./lib/tauri";
+import { sessionForPop, sessionReturnFeedback, type SessionReturnResult, type SessionReturnTarget } from "./lib/sessionReturn";
 import { getDefaultDisabledKinds, isClipboardKindEnabled } from "./lib/clipboardKinds";
 import {
   DEFAULT_NOTIFY_CONFIG,
@@ -373,7 +374,13 @@ export default function App() {
   const { setMedia, setSystemStats, setArt } = live.getState();
   const [messages, setMessages] = useState<SysMessage[]>([]);
   const [queue, setQueue] = useState<Pop[]>([]);
-  const pop = queue[0] ?? null;
+  const currentPop = queue[0] ?? null;
+  const popSession = sessionForPop(currentPop, sessions);
+  const popTarget = currentPop?.offerCodex && popSession?.can_open_codex ? "codex" : popSession?.return_target;
+  const pop: Pop | null = currentPop && (popTarget === "codex" || popTarget === "terminal")
+    ? { ...currentPop, returnTarget: popTarget,
+        title: popSession?.project ? `${currentPop.title} · ${popSession.project}` : currentPop.title }
+    : currentPop;
   const [popPaused, setPopPaused] = useState(false);
   const [clipboardHint, setClipboardHint] = useState<ClipboardHint | null>(null);
   const [clipboardPaused, setClipboardPaused] = useState(false);
@@ -1026,6 +1033,14 @@ export default function App() {
     };
   }, [pop?.id]);
 
+  const onReturnSession = async (session: Session, target: SessionReturnTarget) =>
+    (await invoke<SessionReturnResult>("return_to_session", {
+      agent: session.agent, sessionId: session.id, startedAt: session.started_at, target,
+    })) ?? "failed";
+
+  const onReturnTask = async (runId: string) =>
+    (await invoke<SessionReturnResult>("return_to_task", { runId })) ?? "failed";
+
   const onPopClick = () => {
     if (pop?.kind === "attention" && pop.title.startsWith("待确认")) {
       onPopDismiss();
@@ -1033,7 +1048,19 @@ export default function App() {
       setPinned(true);
       return;
     }
-    if (pop?.kind === "message" && pop.aumid && isTauri) {
+    if (popSession && pop?.returnTarget) {
+      const target = pop.returnTarget;
+      void onReturnSession(popSession, target).then((result) => {
+        const feedback = sessionReturnFeedback(target, result, !!popSession.can_open_folder, popSession.can_open_codex);
+        if (feedback.offerCodex) {
+          firePop({ kind: "attention", title: "Codex", text: feedback.message, offerCodex: true,
+            agent: popSession.agent, sessionId: popSession.id, sessionStartedAt: popSession.started_at });
+        } else if (!feedback.success) {
+          firePop({ kind: "attention", title: "会话回跳", text: feedback.offerFolder
+            ? "原目标不可用，请在总览查看项目目录" : feedback.message });
+        }
+      });
+    } else if (pop?.kind === "message" && pop.aumid && isTauri) {
       void invoke("activate_app", { aumid: pop.aumid });
     }
     onPopDismiss();
@@ -2280,6 +2307,8 @@ export default function App() {
       onMessageDismissGroup={onMessageDismissGroup}
       onMessageClearAll={onMessageClearAll}
       onConfirmHubTask={onConfirmHubTask}
+      onReturnSession={onReturnSession}
+      onReturnTask={onReturnTask}
       onDismissHubTask={(runId) => void onDismissHubTask(runId)}
       onClearDryRunTasks={() => void onClearDryRunTasks()}
       onLaunchWorkflow={onLaunchWorkflow}

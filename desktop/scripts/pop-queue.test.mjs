@@ -5,6 +5,15 @@ import { duration, popDuration } from "../src/lib/settings.ts";
 const msg = (id, options = {}) => ({id, kind:"message", app:"A", title:"T", text:String(id), arrival:id*100, ...options});
 const ids = items => items.map(p => p.id);
 
+test("identical AI alerts stay bound to the originating session", () => {
+  const alert = (id, agent, sessionId) => msg(id, {
+    kind: "attention", title: "Codex", text: "等待输入", agent, sessionId,
+  });
+  const items = [alert(1, "codex", "a"), alert(2, "codex", "b"),
+    alert(3, "codex", "a"), alert(4, "claude", "a")].reduce(enqueue, []);
+  assert.deepEqual(ids(items), [1, 2, 4]);
+});
+
 test("a burst preserves the current item and prioritizes alerts in arrival order", () => {
   const items = [msg(1),msg(2),msg(3,{kind:"error"}),msg(4,{kind:"attention"}),msg(5)].reduce(enqueue, []);
   assert.deepEqual(ids(items), [1,3,4,2,5]);

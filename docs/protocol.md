@@ -22,7 +22,7 @@
 {"workflowId":"sample-export","source":"utools","date":"2026-12-22","dryRun":true}
 ```
 
-必填 workflowId 和 source。来源限 island、utools、quicker、oa-ext 且须在该项 entryPoints 中。可选 date 是有效日历日期 YYYY-MM-DD，prompt 为非空白字符串，最多 4000 个 Unicode 码点且不含 NUL。dryRun 为可选布尔值，即使传 false 也只入队。返回任务示例：
+必填 workflowId 和 source。来源限 island、utools、quicker、oa-ext 且须在该项 entryPoints 中。可选 date 是有效日历日期 YYYY-MM-DD，prompt 为非空白字符串，最多 4000 个 Unicode 码点且不含 NUL。dryRun 为可选布尔值，省略时只预演。桌面端收到显式的 `dryRun: false` 会尝试真实启动，模拟 Hub 始终只入队。以下为预演示例。
 
 ```json
 {"runId":"示例编号","workflowId":"sample-export","source":"utools","title":"导出示例","state":"queued","dryRun":true,"timestamp":"2026-12-22T00:00:00.000Z"}
@@ -54,7 +54,9 @@ mode 允许 create 或 feedback。页面地址须逐项匹配私有注册表的 
 {"source":"oa-ext","state":"badge","title":"消息汇总","payload":{"unread":3,"pendingRead":1,"collector":"online"}}
 ```
 
-任务事件省略 runId 时分配新编号，跟踪已有任务须回传其编号。queued、running、need_confirm 分别表示排队、运行、等待确认。done、error 表示结束，返回末次任务快照并移出活动列表。按到达顺序更新，无历史持久化。
+任务事件省略 runId 时分配新编号，跟踪已有任务须回传其编号。queued、running、need_confirm 分别表示排队、运行、等待确认。done、error 表示结束。模拟 Hub 会移除终态记录，桌面端可保留实际任务供用户查看。按到达顺序更新，无历史持久化。
+
+桌面端任务快照中的可选字段 `canReturnTerminal` 表明已登记本机启动的终端。终端关闭时撤销，任务先结束且终端仍在时可以继续查看。通过 `/event` 上报 PID、同名标题或该字段不能创建或转移窗口绑定。回跳仅由桌面按钮触发，无 HTTP 激活接口。
 
 ```json
 {"source":"quicker","runId":"示例编号","state":"need_confirm","title":"请核对结果","detail":"等待用户确认"}
@@ -66,7 +68,9 @@ mode 允许 create 或 feedback。页面地址须逐项匹配私有注册表的 
 
 ## POST /hook/claude 与 POST /hook/codex
 
-预留 Claude Code 和 Codex Hooks 接口。接受 JSON 对象，返回 `{"ok":true,"simulated":true}`。不解释供应方事件，不修改任务。
+模拟 Hub 接受 JSON 对象并返回 `{"ok":true,"simulated":true}`。桌面端按代理和 `session_id` 更新会话，返回 `{}`。等待、失败和完成提醒携带会话标识与本次开始时间，复用相同编号的新会话不会继承旧提醒的操作。
+
+如已配置 `island-cli` 转发 Codex Hook，配套 CLI 可通过子进程环境关联灵动岛启动的终端。关联值仅在本次运行的活跃子进程中匹配，不写入日志或状态接口。无需手填该字段或改动全局设置。其他客户端沿用现有协议。
 
 ## POST /hook/antigravity
 

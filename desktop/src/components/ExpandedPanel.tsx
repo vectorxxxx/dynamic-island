@@ -35,7 +35,9 @@ import {
   isFocusSilencing,
   isNotifySnoozed,
 } from "../lib/notifications";
-import { AgentActivity } from "./AgentActivity";
+import { AgentActivity, SessionReturnButton } from "./AgentActivity";
+import { PopSessionAction } from "./PopPeek";
+import type { SessionReturnHandlers } from "../lib/sessionReturn";
 import { ClipboardBanner } from "./ClipboardPill";
 import { DiskCleanupPanel, warmDisk, warmSettings } from "./lazyPanels";
 import { NowPlaying } from "./NowPlaying";
@@ -58,7 +60,7 @@ import {
 
 export type PanelTab = "overview" | "workflows" | "disk";
 
-interface Props {
+interface Props extends SessionReturnHandlers {
   sessions: Session[];
   showAllAgents: boolean;
   onToggleAgents: () => void;
@@ -203,6 +205,8 @@ export function ExpandedPanel({
   onMessageDismissGroup,
   onMessageClearAll,
   onConfirmHubTask,
+  onReturnSession,
+  onReturnTask,
   onDismissHubTask,
   onClearDryRunTasks,
   onLaunchWorkflow,
@@ -430,6 +434,10 @@ export function ExpandedPanel({
           <motion.div
             key={`banner-${inlinePop.id ?? `${inlinePop.kind}-${inlinePop.title}`}`}
             className={`pop-banner pop-${inlinePop.kind}`}
+            onClick={inlinePop.returnTarget ? (e) => {
+              e.stopPropagation();
+              if (e.detail <= 1) onPopClick();
+            } : undefined}
             role={inlinePop.kind === "error" ? "alert" : "status"}
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -449,6 +457,7 @@ export function ExpandedPanel({
               <div className="pop-title">{inlinePop.title}</div>
               {inlinePop.text ? <div className="pop-text">{inlinePop.text}</div> : null}
             </div>
+            <PopSessionAction pop={inlinePop} onClick={onPopClick} />
             <button
               type="button"
               className="pop-close"
@@ -776,6 +785,15 @@ export function ExpandedPanel({
                             </button>
                           )}
                           <span className="agent-elapsed">{elapsedText}</span>
+                          {!opts?.groupedHead && t.canReturnTerminal && t.dryRun === false && (
+                            <SessionReturnButton
+                              key={t.runId}
+                              target="terminal"
+                              label={`${t.title} · ${elapsedText}`}
+                              canOpenFolder={false}
+                              onReturn={() => onReturnTask(t.runId)}
+                            />
+                          )}
                           {canDismiss && (
                             <button
                               type="button"
@@ -864,7 +882,7 @@ export function ExpandedPanel({
               <motion.div className="agent-list" layout>
                 <AnimatePresence initial={false}>
                   {shownAgents.map((s) => (
-                    <AgentActivity key={`${s.agent}:${s.id}`} session={s} now={now} />
+                    <AgentActivity key={`${s.agent}:${s.id}:${s.started_at}`} session={s} now={now} onReturnSession={onReturnSession} />
                   ))}
                 </AnimatePresence>
               </motion.div>
@@ -1376,7 +1394,7 @@ export function ExpandedPanel({
           {floatingPop && (
             <motion.div
               key={`toast-${floatingPop.id ?? `${floatingPop.kind}-${floatingPop.title}`}`}
-              className={`pop-toast pop-${floatingPop.kind}${floatingPop.kind === "message" ? " is-clickable" : ""}`}
+              className={`pop-toast pop-${floatingPop.kind}${floatingPop.kind === "message" || floatingPop.returnTarget ? " is-clickable" : ""}`}
               role="status"
               title={
                 floatingPop.text
@@ -1390,9 +1408,9 @@ export function ExpandedPanel({
               onMouseEnter={() => onPopHoverChange(true)}
               onMouseLeave={() => onPopHoverChange(false)}
               onClick={(e) => {
-                if (floatingPop.kind === "message") {
+                if (floatingPop.kind === "message" || floatingPop.returnTarget) {
                   e.stopPropagation();
-                  onPopClick();
+                  if (!floatingPop.returnTarget || e.detail <= 1) onPopClick();
                 }
               }}
             >
@@ -1409,6 +1427,7 @@ export function ExpandedPanel({
                   <span className="pop-toast-text">· {floatingPop.text}</span>
                 ) : null}
               </span>
+              <PopSessionAction pop={floatingPop} onClick={onPopClick} />
               <button
                 type="button"
                 className="pop-close pop-toast-close"

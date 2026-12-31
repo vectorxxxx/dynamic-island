@@ -11,11 +11,23 @@
 | 工具 | 分工 |
 | --- | --- |
 | Hub | 读取注册表，校验入口，维护任务和角标 |
-| 灵动岛 | 后续展示状态和确认队列，界面由 Antigravity 设计 |
+| 灵动岛 | 展示会话、任务和确认队列，支持从总览和提醒返回原会话 |
 | uTools | 通过拼音、标题和关键词搜索启动 |
 | Quicker | 快捷动作启动和进度上报 |
 | Edge OA 扩展 | 提供索引、邮件、单据及未读汇总 |
 | Claude Code / Codex / Antigravity | 自动监听会话日志，支持可选 Hook 实时增强。Antigravity 监听 `~/.gemini/antigravity/brain`、`~/.gemini/antigravity-cli/brain` 和可选的 `~/.gemini/antigravity-ide/brain`，可通过 `hooks.json` 接入实时事件。 |
+
+## 返回 AI 会话
+
+在「总览 → AI 会话」里，按卡片上的按钮返回工作现场。等待、出错和完成提醒也支持直接返回已识别的会话。键盘可用 Tab 选中按钮，按 Enter 或空格执行。
+
+| 操作 | 何时可用 |
+| --- | --- |
+| 返回会话 | 已安装并注册协议的 Windows 版 Codex 可按[本地线程链接](https://learn.chatgpt.com/docs/reference/commands#deep-links)打开对话。灵动岛核对日志首条记录和文件名中的线程编号，排除子代理。无需额外安装 Hook。 |
+| 返回终端 | 在「运行任务」点终端图标。仅适用于本次运行中由灵动岛实际启动且仍存活的终端。同名任务先展开再选。如果使用配套 CLI 转发 Codex Hook，会话行也可以关联到该终端。 |
+| 打开目录 | 如果只知道本地项目位置，例如 Claude Code 或 Antigravity 上报的工作目录，可在资源管理器中打开。没有可靠目标时隐藏按钮。 |
+
+Windows Terminal 已切换到其他标签、标题同步被关闭或目标不唯一时，灵动岛不会按标题猜测。原终端不可用时，可再点一次打开已核实的 Codex 对话或目录。按 Esc 可取消备用操作。Windows 限制前台切换时，查看任务栏提示。
 
 ## 本地运行
 

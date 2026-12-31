@@ -42,7 +42,15 @@ const DROP_AFTER_MS: u64 = 5 * 60 * 1000;
 const TAIL_BYTES: u64 = 16 * 1024;
 const HEAD_BYTES: u64 = 1024 * 1024;
 
-/// Per-file cache so we only resolve the working dir once.
+#[derive(Default, Clone)]
+struct LogHead {
+    cwd: Option<String>,
+    title: Option<String>,
+    codex_thread_verified: bool,
+    incomplete: bool,
+}
+
+/// Per-file cache so we only resolve the working dir and thread identity once.
 #[derive(Default, Clone)]
 struct FileMeta {
     last_activity_at: u64,
@@ -52,8 +60,8 @@ struct FileMeta {
     attempts: u8,
     len: Option<u64>,
     modified: Option<SystemTime>,
-    cwd: Option<String>,
-    title: Option<String>,
+    created: Option<SystemTime>,
+    head: LogHead,
     started_at: u64,
 }
 
@@ -321,10 +329,15 @@ fn process(
 ) -> bool {
     if !shared.monitors(agent) { return false; }
     let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                cache.remove(path);
+        Ok(m) if m.is_file() => m,
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return false,
+        _ => {
+            cache.remove(path);
+            if agent == "codex" {
+                let key = format!("codex:{}", codex_session_id(path));
+                if let Some(session) = shared.agents.lock().unwrap().get_mut(&key) {
+                    return std::mem::take(&mut session.codex_thread_verified);
+                }
             }
             return false;
         }
@@ -347,9 +360,6 @@ fn process(
         return false;
     }
 
-    if !meta.is_file() {
-        return false;
-    }
     let file_meta = cache.entry(path.to_owned()).or_insert_with(|| FileMeta {
         started_at: now,
         ..Default::default()
@@ -358,10 +368,13 @@ fn process(
     let modified = meta.modified().ok();
     // A rotation or equal-sized rewrite may replace the entire previous turn.
     // Preserve the session key, but do not carry the old title or terminal state.
-    if file_meta.len.is_some_and(|n| {
+    let created = meta.created().ok();
+    let recreated = file_meta.created.is_some() && file_meta.created != created;
+    let rewritten = file_meta.len.is_some_and(|n| {
         n > meta.len()
             || (n == meta.len() && file_meta.modified.is_some() && file_meta.modified != modified)
-    }) {
+    });
+    if recreated || rewritten {
         *file_meta = FileMeta {
             started_at: now,
             last_activity_at: now,
@@ -369,6 +382,7 @@ fn process(
         };
     }
     file_meta.modified = modified;
+    file_meta.created = created;
     let prev = file_meta.len.replace(meta.len());
     if prev.is_some_and(|len| len != meta.len()) {
         file_meta.last_activity_at = now;
@@ -384,6 +398,7 @@ fn process(
     {
         return false;
     }
+    let mut retry_header = false;
     if !unchanged {
         let mut tail = read_tail(path, TAIL_BYTES);
         if tail.is_empty() && meta.len() != 0 {
@@ -393,6 +408,10 @@ fn process(
             return false;
         }
         if codex {
+            // If Codex is still writing a large first record, don't re-read its
+            // growing prefix on every filesystem event or spend all six attempts.
+            retry_header = file_meta.head.incomplete
+                && (tail.contains('\n') || tail.trim_end().ends_with('}'));
             let mut action = parse_codex_tail(&tail);
             // A large final record can hide the lifecycle transition preceding it.
             if action.is_none() && meta.len() > TAIL_BYTES {
@@ -400,7 +419,7 @@ fn process(
                 action = parse_codex_tail(&tail);
             }
             if let Some(a) = action {
-                file_meta.turn_active = a.0 == "working";
+                file_meta.turn_active = matches!(a.0, "working" | "waiting");
                 file_meta.last_action = Some(a);
             }
         } else {
@@ -435,18 +454,24 @@ fn process(
     } else {
         None
     };
-    if file_meta.attempts < 6
-        && prev != Some(meta.len())
-        && ((agent != "antigravity" && file_meta.cwd.is_none())
-            || (indexed.is_none() && file_meta.title.is_none()))
-    {
-        let (cwd, title) = read_metadata(path, agent);
-        file_meta.cwd = cwd.or(file_meta.cwd.take());
-        file_meta.title = title.or(file_meta.title.take());
-        file_meta.attempts += 1;
+    let needs_head = if file_meta.head.incomplete {
+        retry_header
+    } else {
+        file_meta.attempts < 6
+            && ((agent != "antigravity" && file_meta.head.cwd.is_none())
+                || (indexed.is_none() && file_meta.head.title.is_none()))
+    };
+    if !unchanged && needs_head {
+        let mut head = read_metadata(path, agent);
+        head.cwd = head.cwd.or(file_meta.head.cwd.take());
+        head.title = head.title.or(file_meta.head.title.take());
+        file_meta.attempts += u8::from(!head.incomplete);
+        file_meta.head = head;
     }
-    let title = indexed.or(file_meta.title.as_ref()).cloned();
-    let cwd = file_meta.cwd.clone();
+    let mut head = file_meta.head.clone();
+    if let Some(name) = indexed {
+        head.title = Some(name.clone());
+    }
     let started_at = file_meta.started_at;
 
     let (mut status, mut action) = file_meta
@@ -458,16 +483,14 @@ fn process(
     if timed_out {
         status = "idle";
         action = "已超时".into();
-    } else if file_meta.turn_active && elapsed > IDLE_AFTER_SECS * 1000 {
+    } else if file_meta.turn_active && status == "working" && elapsed > IDLE_AFTER_SECS * 1000 {
         action = "等待响应".into();
     } else if status == "working" && elapsed > IDLE_AFTER_SECS * 1000 {
         status = "idle";
         action = "已空闲".into();
     }
 
-    upsert(
-        shared, agent, &id, status, action, cwd, title, started_at, now,
-    )
+    upsert(shared, agent, &id, status, action, head, started_at, now)
 }
 
 fn upsert(
@@ -476,12 +499,17 @@ fn upsert(
     id: &str,
     status: &str,
     action: String,
-    cwd: Option<String>,
-    title: Option<String>,
+    head: LogHead,
     started_at: u64,
     now: u64,
 ) -> bool {
     let key = format!("{agent}:{id}");
+    let LogHead {
+        cwd,
+        title,
+        codex_thread_verified,
+        ..
+    } = head;
     let project = agents::project_from_cwd(cwd.as_deref());
     let mut map = shared.agents.lock().unwrap();
     if !shared.monitors(agent) { return false; }
@@ -497,14 +525,18 @@ fn upsert(
         updated_at: now,
         started_at,
         source: "log".into(),
+        codex_thread_verified,
+        terminal_run_id: None,
         attention_until: 0,
     });
 
     // The transcript starts with the initial request; a hook may have a newer title.
     let title = title.filter(|_| agent != "antigravity" || entry.title.is_none());
     let metadata_changed = new_session
+        || entry.codex_thread_verified != codex_thread_verified
         || (title.is_some() && entry.title != title)
         || (cwd.is_some() && entry.cwd != cwd);
+    entry.codex_thread_verified = codex_thread_verified;
     if title.is_some() {
         entry.title = title;
     }
@@ -521,7 +553,7 @@ fn upsert(
     entry.action = action;
     entry.source = "log".into();
     // Keep idle/unchanged sessions from floating to the top forever.
-    if changed || matches!(status, "working" | "done") {
+    if changed || matches!(status, "working" | "waiting" | "done") {
         entry.updated_at = now;
     }
     changed
@@ -712,12 +744,11 @@ fn last_json_lines(text: &str) -> impl Iterator<Item = Value> + '_ {
 
 // Bound allocations even for malformed lines without a newline.
 fn scan(
-    reader: impl Read,
+    mut reader: impl BufRead,
     lines: usize,
     mut visit: impl FnMut(Value) -> bool,
 ) -> std::io::Result<()> {
     const LIMIT: u64 = 512 * 1024;
-    let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
     for _ in 0..lines {
         buf.clear();
@@ -758,7 +789,7 @@ impl TitleIndex {
         }
         let Ok(file) = File::open(path) else { return };
         let mut names = HashMap::new();
-        if scan(file.take(meta.len()), usize::MAX, |v| {
+        if scan(BufReader::new(file.take(meta.len())), usize::MAX, |v| {
             if let Some(id) = v["id"].as_str().filter(|s| s.len() <= 128) {
                 if let Some(name) = ["thread_name", "title"]
                     .iter()
@@ -862,10 +893,28 @@ fn antigravity_title(content: &str) -> Option<String> {
     text.lines().find_map(clean_title)
 }
 
-fn read_metadata(path: &Path, agent: &str) -> (Option<String>, Option<String>) {
+fn verified_codex_thread(path: &Path, record: &Value) -> bool {
+    let payload = &record["payload"];
+    let Some(id) = payload["id"].as_str() else {
+        return false;
+    };
+    record["type"] == "session_meta"
+        && payload["source"] != "subagent"
+        && payload["source"].get("subagent").is_none()
+        && crate::session_destinations::valid_thread_id(id)
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| {
+                name.starts_with("rollout-") && name.ends_with(&format!("-{id}.jsonl"))
+            })
+}
+
+fn read_metadata(path: &Path, agent: &str) -> LogHead {
     let (mut cwd, mut title) = (None, None);
+    let mut head = LogHead::default();
     if let Ok(file) = File::open(path) {
-        let _ = scan(file.take(HEAD_BYTES), 32, |v| {
+        let mut visit = |v: Value| {
             if agent == "antigravity" {
                 if v["type"] != "USER_INPUT" {
                     return false;
@@ -893,9 +942,33 @@ fn read_metadata(path: &Path, agent: &str) -> (Option<String>, Option<String>) {
                 title = content_text(content).and_then(|s| clean_title(&s));
             }
             cwd.is_some() && title.is_some()
-        });
+        };
+        let mut reader = BufReader::new(file.take(HEAD_BYTES));
+        let mut remaining = 32;
+        if agent == "codex" {
+            // Only the first physical record can establish a thread identity.
+            // A later pasted session_meta must never repair an invalid header.
+            let mut line = Vec::new();
+            if reader.read_until(b'\n', &mut line).is_err() {
+                return head;
+            }
+            remaining -= 1;
+            match serde_json::from_slice(&line) {
+                Ok(v) => {
+                    head.codex_thread_verified = verified_codex_thread(path, &v);
+                    visit(v);
+                }
+                Err(err) => {
+                    head.incomplete =
+                        err.is_eof() && !line.ends_with(b"\n") && line.len() < HEAD_BYTES as usize;
+                }
+            }
+        }
+        let _ = scan(reader, remaining, visit);
     }
-    (cwd, title)
+    head.cwd = cwd;
+    head.title = title;
+    head
 }
 
 /// `rollout-2026-03-31T22-18-46-<uuid>.jsonl` → the trailing uuid, which matches
@@ -991,6 +1064,11 @@ fn codex_action(v: Value) -> Option<(&'static str, String)> {
                 .and_then(|p| p.get("name"))
                 .and_then(|n| n.as_str())
                 .unwrap_or("Tool");
+            // A blocking question is actionable even without optional CLI Hooks.
+            // Asynchronous requests must not turn an active conversation into a wait.
+            if name == "request_user_input" {
+                return Some(("waiting", "等待输入".into()));
+            }
             return Some((
                 "working",
                 agents::describe_tool(Some(name), payload.and_then(parse_args).as_ref()),
@@ -1218,8 +1296,10 @@ mod tests {
                 "a",
                 status,
                 "hook action".into(),
-                Some("/repo".into()),
-                None,
+                LogHead {
+                    cwd: Some("/repo".into()),
+                    ..Default::default()
+                },
                 0,
                 0,
             );
@@ -1236,8 +1316,10 @@ mod tests {
                     "a",
                     next,
                     "log action".into(),
-                    None,
-                    Some("标题".into()),
+                    LogHead {
+                        title: Some("标题".into()),
+                        ..Default::default()
+                    },
                     0,
                     until - 1,
                 );
@@ -1258,8 +1340,10 @@ mod tests {
                 "a",
                 "idle",
                 "已空闲".into(),
-                None,
-                Some("旧请求".into()),
+                LogHead {
+                    title: Some("旧请求".into()),
+                    ..Default::default()
+                },
                 0,
                 until,
             );
@@ -1288,11 +1372,14 @@ mod tests {
                 sizes: BTreeMap::new(),
             }
         }
+        fn path(&self, id: u8) -> PathBuf {
+            self.root.join(format!(
+                "2023/11/14/rollout-2023-11-14T22-13-20-12345678-abcd-1234-abcd-{id:012}.jsonl"
+            ))
+        }
         fn append(&self, id: u8, kind: &str, ts: u64, padding: usize) -> PathBuf {
             use std::io::Write;
-            let path = self.root.join(format!(
-                "2023/11/14/rollout-2023-11-14T22-13-20-12345678-abcd-1234-abcd-{id:012}.jsonl"
-            ));
+            let path = self.path(id);
             let mut f = File::options()
                 .create(true)
                 .append(true)
@@ -1445,6 +1532,119 @@ mod tests {
         fs::write(&path, replaced).unwrap();
         logs.poll(500);
         assert_eq!(logs.session(&path).status, "idle");
+    }
+
+    #[test]
+    fn codex_jump_surfaces_a_blocking_question_until_the_user_answers() {
+        use std::io::Write;
+        let mut logs = Logs::new("jump-question");
+        let path = logs.path(1);
+        let id = codex_session_id(&path);
+        let header = json!({"type":"session_meta","payload":{"id":id,"source":"vscode"}});
+        let question = json!({"type":"response_item","payload":{
+            "type":"function_call","name":"request_user_input","call_id":"q1",
+            "arguments":r#"{"questions":[{"question":"sample"}]}"#
+        }});
+        fs::write(&path, format!("{header}\n{question}\n")).unwrap();
+        logs.poll(0);
+        logs.poll(70_000);
+        let waiting = logs.session(&path);
+        assert_eq!(waiting.status, "waiting");
+        assert_eq!(waiting.action, "等待输入");
+        assert!(waiting.codex_thread_verified);
+        let mut f = File::options().append(true).open(&path).unwrap();
+        let reply = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"q1"}});
+        writeln!(f, "{reply}").unwrap();
+        drop(f);
+        logs.poll(71_000);
+        assert_eq!(logs.session(&path).status, "working");
+        // An asynchronous request can continue in the background.
+        assert_eq!(codex_action(json!({"type":"response_item","payload":{
+            "type":"function_call","name":"request_user_input_async"
+        }})).unwrap().0, "working");
+    }
+
+    #[test]
+    fn codex_jump_needs_the_matching_main_thread_header() {
+        let mut logs = Logs::new("jump-proof");
+        for (i, matches, source, prefix, expected) in [
+            (1, true, json!("vscode"), "", true),
+            (2, false, json!("vscode"), "", false),
+            (3, true, json!({"subagent":{"thread_spawn":{}}}), "", false),
+            (4, true, json!("cli"), "malformed\n", false),
+            (5, true, json!("cli"), "{}\n", false),
+        ] {
+            let path = logs.path(i);
+            let id = if matches {
+                codex_session_id(&path)
+            } else {
+                "12345678-abcd-1234-abcd-000000000001".into()
+            };
+            let header = json!({"type":"session_meta","payload":{
+                "id":id,"source":source,"cwd":"D:/same","instructions":"x".repeat(24000)
+            }});
+            fs::write(&path, format!("{prefix}{header}\n")).unwrap();
+            logs.poll(0);
+            assert_eq!(
+                logs.session(&path).codex_thread_verified,
+                expected,
+                "case {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_jump_waits_for_split_metadata_and_respects_hook_status() {
+        use std::io::Write;
+        let mut logs = Logs::new("jump-split");
+        let path = logs.path(1);
+        let id = codex_session_id(&path);
+        let header = json!({"type":"session_meta","payload":{
+            "id":id,"cwd":"D:/same","instructions":"x".repeat(600_000)
+        }});
+        let text = format!("{header}\n");
+        let mut file = File::create(&path).unwrap();
+        for chunk in text.as_bytes()[..text.len() - 3].chunks(64 * 1024) {
+            file.write_all(chunk).unwrap();
+            logs.poll(0);
+            assert!(!logs.session(&path).codex_thread_verified);
+        }
+        {
+            let mut sessions = logs.shared.agents.lock().unwrap();
+            let session = sessions.get_mut(&format!("codex:{id}")).unwrap();
+            session.status = "waiting".into();
+            session.source = "hook".into();
+            session.attention_until = BASE + 5000;
+        }
+        file.write_all(&text.as_bytes()[text.len() - 3..]).unwrap();
+        drop(file);
+        logs.poll(1000);
+        let session = logs.session(&path);
+        assert!(session.codex_thread_verified);
+        assert_eq!(session.status, "waiting");
+        assert_eq!(session.source, "hook");
+        assert_eq!(session.cwd.as_deref(), Some("D:/same"));
+    }
+
+    #[test]
+    fn codex_jump_expires_on_rewrite_or_removal() {
+        let mut logs = Logs::new("jump-expiry");
+        let path = logs.path(1);
+        let header = json!({"type":"session_meta","payload":{
+            "id":codex_session_id(&path),"cwd":"D:/same"
+        }});
+        fs::write(&path, format!("{header}\n")).unwrap();
+        logs.poll(0);
+        assert!(logs.session(&path).codex_thread_verified);
+        fs::write(&path, "{}\n").unwrap();
+        logs.poll(1000);
+        assert!(!logs.session(&path).codex_thread_verified);
+        fs::write(&path, format!("{header}\n")).unwrap();
+        logs.poll(2000);
+        assert!(logs.session(&path).codex_thread_verified);
+        fs::remove_file(&path).unwrap();
+        logs.poll(3000);
+        assert!(!logs.session(&path).codex_thread_verified);
     }
 
     #[test]
@@ -1606,14 +1806,15 @@ mod tests {
         let path = temp("claude");
         let user = json!({"type":"user","cwd":"/work/example","message":{"content":[{"type":"text","text":"修复标题"}]}});
         fs::write(&path, format!("{}\n{user}", "x".repeat(530000))).unwrap();
-        let (cwd, title) = read_metadata(&path, "claude");
-        assert_eq!(title.as_deref(), Some("修复标题"));
+        let head = read_metadata(&path, "claude");
+        assert_eq!(head.title.as_deref(), Some("修复标题"));
         fs::write(
             &path,
             format!("{}\n{user}", "x".repeat(HEAD_BYTES as usize)),
         )
         .unwrap();
-        assert_eq!(read_metadata(&path, "claude"), (None, None));
+        let truncated = read_metadata(&path, "claude");
+        assert!(truncated.cwd.is_none() && truncated.title.is_none());
         fs::remove_file(path).unwrap();
         let shared = Arc::new(Shared::new());
         upsert(
@@ -1622,8 +1823,7 @@ mod tests {
             "id",
             "waiting",
             "等待输入".into(),
-            None,
-            None,
+            LogHead::default(),
             1,
             1,
         );
@@ -1640,8 +1840,7 @@ mod tests {
             "id",
             "working",
             "工作中…".into(),
-            cwd,
-            title,
+            head,
             1,
             2
         ));
@@ -1651,8 +1850,7 @@ mod tests {
             "id",
             "working",
             "工作中…".into(),
-            None,
-            None,
+            LogHead::default(),
             1,
             3
         ));

@@ -494,6 +494,8 @@ impl Inventory {
                     started_at,
                     updated_at: if recent { last } else { now },
                     attention_until: 0,
+                    codex_thread_verified: false,
+                    terminal_run_id: None,
                 },
             );
             changed = true;

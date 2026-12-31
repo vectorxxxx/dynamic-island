@@ -19,6 +19,9 @@ mod media;
 mod notifications;
 mod observer;
 mod server;
+mod session_destinations;
+mod session_window;
+mod session_return;
 mod setup;
 mod state;
 #[cfg(windows)]
@@ -36,7 +39,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::MacosLauncher;
 
 use setup::ConnectReport;
-use state::{HitRect, MediaCmd, Session, Shared};
+use state::{HitRect, MediaCmd, Shared};
 use serde_json::{json, Value};
 
 #[tauri::command]
@@ -147,8 +150,8 @@ fn media_control(state: State<Arc<Shared>>, action: String) {
 }
 
 #[tauri::command]
-fn get_state(state: State<Arc<Shared>>) -> Vec<Session> {
-    agents::snapshot(state.inner())
+async fn get_state(app: AppHandle) -> Vec<session_return::SessionView> {
+    session_return::views(agents::snapshot(&app.state::<Arc<Shared>>()))
 }
 
 #[tauri::command]
@@ -216,6 +219,8 @@ pub fn run() {
             window::sync_desktop,
             media_control,
             get_state,
+            session_return::return_to_session,
+            session_return::return_to_task,
             selection::prepare_selection_window,
             selection::position_suggestions,
             selection::get_selection_config,

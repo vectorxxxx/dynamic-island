@@ -27,6 +27,12 @@ pub struct Session {
     /// hook should not be downgraded by the (less precise) log observer.
     #[serde(skip)]
     pub attention_until: u64,
+    /// Verified by the local transcript observer, never by an incoming Hook.
+    #[serde(skip)]
+    pub codex_thread_verified: bool,
+    /// Private association resolved from the child process's Hook credential.
+    #[serde(skip)]
+    pub terminal_run_id: Option<String>,
 }
 
 /// The visible island bounds, reported by the frontend in CSS pixels relative

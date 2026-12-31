@@ -23,6 +23,8 @@ pub fn handle_claude(shared: &Arc<Shared>, app: &AppHandle, body: &Value) {
         app,
         Update {
             agent: "claude",
+            terminal_run_id: None,
+            start: event == "SessionStart",
             session_id: &session_id,
             status: status_for(&event),
             end: event == "SessionEnd",
@@ -58,6 +60,10 @@ pub fn handle_codex(shared: &Arc<Shared>, app: &AppHandle, body: &Value) {
         app,
         Update {
             agent: "codex",
+            start: event == "SessionStart",
+            terminal_run_id: body["terminalKey"].as_str()
+                .filter(|_| crate::session_destinations::valid_thread_id(&session_id))
+                .and_then(crate::session_window::linked_run),
             session_id: &session_id,
             status: status_for(&event),
             end: event == "SessionEnd",
@@ -84,6 +90,8 @@ pub fn handle_antigravity(shared: &Arc<Shared>, app: &AppHandle, body: &Value) {
 }
 
 struct Update<'a> {
+    terminal_run_id: Option<String>,
+    start: bool,
     agent: &'static str,
     session_id: &'a str,
     status: &'static str,
@@ -159,6 +167,8 @@ fn antigravity_update(body: &Value) -> Option<Update<'_>> {
     };
     Some(Update {
         agent: "antigravity",
+        terminal_run_id: None,
+        start: event == "SessionStart",
         session_id,
         status,
         end: event == "SessionEnd",
@@ -168,7 +178,7 @@ fn antigravity_update(body: &Value) -> Option<Update<'_>> {
     })
 }
 
-fn update_session(shared: &Shared, update: &Update<'_>) {
+fn update_session(shared: &Shared, update: &Update<'_>) -> Option<u64> {
     let Update {
         agent,
         session_id,
@@ -183,7 +193,7 @@ fn update_session(shared: &Shared, update: &Update<'_>) {
 
     if update.end {
         shared.agents.lock().unwrap().remove(&key);
-        return;
+        return None;
     }
 
     let project = project_from_cwd(cwd.as_deref());
@@ -199,8 +209,15 @@ fn update_session(shared: &Shared, update: &Update<'_>) {
 
     {
         let mut map = shared.agents.lock().unwrap();
-        if !shared.monitors(agent) { return; }
-        let entry = map.entry(key.clone()).or_insert_with(|| Session {
+        if !shared.monitors(agent) {
+            return None;
+        }
+        // Resuming the same thread may start a different terminal. Keep its
+        // transcript proof, but expire old clicks even in the same millisecond.
+        let resumed = map.get(&key).is_some_and(|s| {
+            update.start || s.terminal_run_id != update.terminal_run_id
+        });
+        let entry = map.entry(key).or_insert_with(|| Session {
             id: session_id.to_string(),
             agent: agent.to_string(),
             status: status.to_string(),
@@ -211,8 +228,14 @@ fn update_session(shared: &Shared, update: &Update<'_>) {
             updated_at: now,
             started_at: now,
             source: "hook".into(),
+            codex_thread_verified: false,
+            terminal_run_id: None,
             attention_until,
         });
+        if resumed {
+            entry.started_at = now.max(entry.started_at.saturating_add(1));
+        }
+        entry.terminal_run_id.clone_from(&update.terminal_run_id);
         entry.status = status.to_string();
         entry.action = action.clone();
         entry.source = "hook".into();
@@ -225,61 +248,40 @@ fn update_session(shared: &Shared, update: &Update<'_>) {
             entry.title = title.clone();
         }
         entry.updated_at = now;
+        let started_at = entry.started_at;
 
         // Prune very old, finished sessions so the table never grows unbounded.
         map.retain(|_, s| now.saturating_sub(s.updated_at) < 6 * 60 * 60 * 1000);
+        Some(started_at)
     }
 }
 
 fn apply(shared: &Arc<Shared>, app: &AppHandle, update: Update<'_>) {
     if !shared.monitors(update.agent) { return; }
-    update_session(shared, &update);
-    let Update {
-        agent,
-        action,
-        status,
-        ..
-    } = update;
-    // Surface attention-worthy events as a toast *and* an auto-expand pop so the
-    // island physically reacts (Live-Activity style) instead of staying compact.
-    let agent_label = agent_label(agent);
-    match status {
-        "waiting" => {
-            let text = if action.is_empty() {
-                "等待输入".to_string()
-            } else {
-                action.clone()
-            };
-            let _ = app.emit(
-                "info:toast",
-                serde_json::json!({ "kind": "attention", "agent": agent, "text": text.clone() }),
-            );
-            let _ = app.emit(
-                "island:pop",
-                serde_json::json!({ "kind": "attention", "title": agent_label, "text": text }),
-            );
-        }
-        "done" => {
-            let _ = app.emit(
-                "info:toast",
-                serde_json::json!({ "kind": "done", "agent": agent, "text": "已完成" }),
-            );
-            let _ = app.emit(
-                "island:pop",
-                serde_json::json!({ "kind": "done", "title": agent_label, "text": "已完成" }),
-            );
-        }
-        "error" => {
-            let _ = app.emit(
-                "info:toast",
-                serde_json::json!({ "kind": "error", "agent": agent, "text": "执行出错" }),
-            );
-            let _ = app.emit(
-                "island:pop",
-                serde_json::json!({ "kind": "error", "title": agent_label, "text": "执行出错" }),
-            );
-        }
-        _ => {}
+    let started_at = update_session(shared, &update);
+    let notice = match update.status {
+        "waiting" => Some(("attention", if update.action.is_empty() {
+            "等待输入"
+        } else {
+            update.action.as_str()
+        })),
+        "done" => Some(("done", "已完成")),
+        "error" => Some(("error", "执行出错")),
+        _ => None,
+    };
+    if let (Some(started_at), Some((kind, text))) = (started_at, notice) {
+        let agent = update.agent;
+        let _ = app.emit(
+            "info:toast",
+            serde_json::json!({ "kind": kind, "agent": agent, "text": text }),
+        );
+        let _ = app.emit(
+            "island:pop",
+            serde_json::json!({
+                "kind": kind, "title": agent_label(agent), "text": text,
+                "agent": agent, "sessionId": update.session_id, "sessionStartedAt": started_at,
+            }),
+        );
     }
 
     emit_state(shared, app);
@@ -311,7 +313,7 @@ fn status_for(event: &str) -> &'static str {
 
 /// Emit the full session list (sorted newest-first) to the frontend.
 pub fn emit_state(shared: &Arc<Shared>, app: &AppHandle) {
-    let list = snapshot(shared);
+    let list = crate::session_return::views(snapshot(shared));
     let _ = app.emit("agents:update", &list);
 }
 
@@ -455,6 +457,39 @@ fn str_field(v: &Value, key: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn resuming_a_thread_invalidates_old_terminal_and_banner_identity() {
+        let shared = Shared::new();
+        let mut update = Update {
+            agent: "codex",
+            session_id: "one",
+            terminal_run_id: Some("first".into()),
+            start: true,
+            end: false,
+            status: "idle",
+            action: "started".into(),
+            title: None,
+            cwd: Some("D:/sample".into()),
+        };
+        let first = update_session(&shared, &update).unwrap();
+        shared.agents.lock().unwrap().get_mut("codex:one").unwrap().codex_thread_verified = true;
+        update.start = false;
+        assert_eq!(update_session(&shared, &update), Some(first));
+        update.start = true;
+        update.terminal_run_id = None;
+        let second = update_session(&shared, &update).unwrap();
+        assert!(second > first);
+        {
+            let map = shared.agents.lock().unwrap();
+            assert!(map["codex:one"].terminal_run_id.is_none());
+            assert!(map["codex:one"].codex_thread_verified);
+        }
+        update.start = false;
+        update.terminal_run_id = Some("next".into());
+        assert!(update_session(&shared, &update).unwrap() > second);
+        assert_eq!(shared.agents.lock().unwrap()["codex:one"].terminal_run_id.as_deref(), Some("next"));
+    }
 
     #[test]
     fn antigravity_lifecycle() {

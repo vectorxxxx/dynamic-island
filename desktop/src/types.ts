@@ -1,4 +1,5 @@
 import type { MediaSnapshot } from "./ipc.generated";
+import type { SessionReturnTarget } from "./lib/sessionReturn";
 export type { SensorStatus, SystemStats, MemoryTrimResult, AppUpdateMeta, UpdateCheckResult, UpdateProgressEvent } from "./ipc.generated";
 
 export type AgentStatus = "idle" | "working" | "waiting" | "error" | "done";
@@ -14,6 +15,9 @@ export interface Session {
   updated_at: number;
   started_at: number;
   source?: string; // "hook" | "log" | "activity" | "process"
+  return_target?: SessionReturnTarget | null;
+  can_open_folder?: boolean;
+  can_open_codex?: boolean;
 }
 
 // Album art travels on a separate channel and is joined by track_key.
@@ -71,6 +75,11 @@ export type PopDurationMode = "auto" | "custom";
 
 /** A transient request to expand or pulse the island ("Live Activity" pop). */
 export interface Pop {
+  agent?: string;
+  sessionId?: string;
+  sessionStartedAt?: number;
+  returnTarget?: Exclude<SessionReturnTarget, "folder">;
+  offerCodex?: boolean;
   arrival?: number;
   progress?: number;
   message?: SysMessage;
@@ -122,6 +131,7 @@ export interface HubWorkflow {
 
 export interface HubTask {
   runId: string;
+  canReturnTerminal?: boolean;
   workflowId?: string;
   source: HubSource;
   title: string;

@@ -35,6 +35,7 @@ import { BANNER_ENTER, FADE_FAST, ISLAND_CLOSE, SPRING } from "../lib/animations
 import { Satellite } from "./Satellite";
 import { CompactPill } from "./CompactPill";
 import { CompactPop } from "./CompactPop";
+import { sessionReturnActions, type SessionReturnHandlers } from "../lib/sessionReturn";
 import { POP_CARD_COMPACT_W, POP_CARD_W, PopPeek } from "./PopPeek";
 import { ClipboardPill } from "./ClipboardPill";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
@@ -52,7 +53,7 @@ const COMPACT_H = 40;
 const MINIMAL_H = 26;
 const MINIMAL_RADIUS = 9;
 
-interface Props {
+interface Props extends SessionReturnHandlers {
   desktop: DesktopControls;
   hidden: boolean;
   waitingCount: number;
@@ -268,6 +269,7 @@ export function Island(props: Props) {
   const cbCardOpen = !paletteOpen && !!activeClipboardPill;
 
   const compact = !paletteOpen && !cbCardOpen && !expanded;
+  const compactTarget = compact && showCompactPop ? showCompactPop.returnTarget : undefined;
   const hit = useHitRegions(paused, compact);
   const surface = paletteOpen ? "palette" : cbCardOpen ? "clipboard" : expanded ? view : "compact";
   useLayoutEffect(() => {
@@ -404,6 +406,8 @@ export function Island(props: Props) {
         onMessageDismissGroup={props.onMessageDismissGroup}
         onMessageClearAll={props.onMessageClearAll}
         onConfirmHubTask={props.onConfirmHubTask}
+        onReturnSession={props.onReturnSession}
+        onReturnTask={props.onReturnTask}
         onDismissHubTask={props.onDismissHubTask}
         onClearDryRunTasks={props.onClearDryRunTasks}
         onLaunchWorkflow={props.onLaunchWorkflow}
@@ -574,7 +578,20 @@ export function Island(props: Props) {
         }`}
         animate={{ width, height, borderRadius: radius, scale: peek ? 1.025 : 1 }}
         transition={reducedMotion ? { duration: 0 } : compact ? ISLAND_CLOSE : SPRING}
-        onClick={compact && !showCompactPop ? props.onOpenImmediately : undefined}
+        role={compactTarget ? "button" : undefined}
+        tabIndex={compactTarget ? 0 : undefined}
+        aria-label={compactTarget ? sessionReturnActions[compactTarget].title : undefined}
+        title={compactTarget ? sessionReturnActions[compactTarget].title : undefined}
+        onKeyDown={compactTarget ? (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (!e.repeat) props.onPopClick();
+          }
+        } : undefined}
+        onClick={compactTarget ? (e) => {
+          e.stopPropagation();
+          if (e.detail <= 1) props.onPopClick();
+        } : compact && !showCompactPop ? props.onOpenImmediately : undefined}
         onMouseEnter={() => {
           if (!isTauri) props.onHoverChange(true);
         }}

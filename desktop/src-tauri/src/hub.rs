@@ -319,14 +319,23 @@ impl HubState {
         self.tasks.retain(|t| t["dryRun"] != true);
         json!({"removed":n-self.tasks.len()})
     }
+    pub(crate) fn has_terminal(&self, id: &str) -> bool {
+        self.tasks.iter().any(|task| task["runId"] == id
+            && task["dryRun"] == false && task["canReturnTerminal"] == true)
+    }
+
     pub fn terminal_closed(&mut self, id: &str, pid: u32) -> bool {
         let Some(t) = self
             .tasks
             .iter_mut()
-            .find(|t| t["runId"] == id && t["pid"] == pid && t["state"] == "running")
+            .find(|t| t["runId"] == id && t["pid"] == pid)
         else {
             return false;
         };
+        let was_linked = t.as_object_mut().unwrap().remove("canReturnTerminal").is_some();
+        if t["state"] != "running" {
+            return was_linked;
+        }
         t["state"] = json!("error");
         t["error"] = json!("终端已关闭，未收到 Codex 执行结果");
         t["detail"] = t["error"].clone();
@@ -385,6 +394,10 @@ impl HubState {
             .cloned()
             .unwrap_or_else(|| json!(timestamp(crate::state::now_ms())));
         for k in ["pid", "startedAt", "lastHeartbeat"] {
+            // An event may report a status, but cannot reassign a launched terminal.
+            if k == "pid" && task["dryRun"] == false && task.get(k).is_some() {
+                continue;
+            }
             if let Some(v) = b.get(k) {
                 task[k] = v.clone();
             }
@@ -480,6 +493,9 @@ impl HubState {
                         Ok(pid) => {
                             task["state"] = json!("running");
                             task["pid"] = json!(pid);
+                            if crate::session_window::is_tracked(task["runId"].as_str().unwrap()) {
+                                task["canReturnTerminal"] = json!(true);
+                            }
                             task["startedAt"] = json!(timestamp(crate::state::now_ms()));
                         }
                         Err(message) => {
@@ -968,6 +984,36 @@ mod tests {
         assert_eq!(h.dismiss_hub_task("0").unwrap()["runId"], "0");
         assert_eq!(h.clear_dry_run_tasks(), json!({"removed":19}));
         assert_eq!(h.tasks.len(), 108);
+    }
+    #[test]
+    fn terminal_return_requires_a_local_launch_and_expires_even_after_success() {
+        let mut h = sample_hub();
+        let mut external = event("external", "running");
+        external["pid"] = json!(42);
+        external["dryRun"] = json!(false);
+        external["canReturnTerminal"] = json!(true);
+        post(&mut h, "/event", external).unwrap();
+        assert!(!h.has_terminal("external"));
+
+        let mut body = launch();
+        body["dryRun"] = json!(false);
+        let launched = h.update("/launch", &body, |_, _, _| Ok(42), |_| {}).unwrap();
+        let id = launched["runId"].as_str().unwrap();
+        assert!(!h.has_terminal(id), "a pid by itself is not window ownership");
+        // Simulate the launcher's private registration without opening a real terminal.
+        h.tasks.last_mut().unwrap()["canReturnTerminal"] = json!(true);
+        let mut done = event(id, "done");
+        done["pid"] = json!(73);
+        post(&mut h, "/event", done).unwrap();
+        assert!(h.has_terminal(id));
+        assert!(!h.terminal_closed(id, 73));
+        assert!(h.terminal_closed(id, 42));
+        assert!(!h.has_terminal(id));
+        assert_eq!(h.tasks.last().unwrap()["state"], "done");
+        assert!(!h.terminal_closed(id, 42));
+        h.dismiss_hub_task(id).unwrap();
+        post(&mut h, "/event", event(id, "running")).unwrap();
+        assert!(!h.has_terminal(id));
     }
     #[test]
     fn explicit_execution() {

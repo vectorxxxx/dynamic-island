@@ -37,6 +37,7 @@ function sameToast(a: Pop, b: Pop) {
 
 function matches(a: Pop, b: Pop) {
   if (a.kind !== b.kind || a.aumid !== b.aumid || a.app !== b.app) return false;
+  if (a.agent !== b.agent || a.sessionId !== b.sessionId || a.sessionStartedAt !== b.sessionStartedAt) return false;
   if (sameToast(a, b)) return true;
   if (a.title !== b.title) return false;
   if (a.progress != null && b.progress != null) {
