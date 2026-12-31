@@ -6,6 +6,8 @@
 
 使用 Node.js 22、pnpm 10、Rust MSVC、Windows SDK 和 .NET 10 SDK。在根目录和 desktop 分别执行 pnpm install --frozen-lockfile。根目录运行 pnpm test 和 pnpm privacy:check，其他检查见 [AGENTS.md](../AGENTS.md)。
 
+修改 NSIS 安装钩子后，用 PowerShell 7 在根目录运行 `./desktop/scripts/test-installer-lock.ps1`。脚本调用 Tauri 缓存中的 `makensis.exe`，可用 `-MakeNsis` 指定其他位置。测试在临时目录验证全新安装、短暂占用、持续占用和只读文件，未写入实际安装目录。安装器每 200 毫秒重试，最多等待 12 秒。若仍提示文件无法写入，请先关闭占用该文件的程序，再选择重试，避免跳过主程序。
+
 ## 签名发布
 
 1. 仅在受信任的维护者仓库配置 Actions Secret TAURI_SIGNING_PRIVATE_KEY。如签名密钥带密码，另配 TAURI_SIGNING_PRIVATE_KEY_PASSWORD。客户端只包含验证用公钥。仓库分支和派生仓库不得共用签名私钥。派生项目需替换更新地址及公钥。
