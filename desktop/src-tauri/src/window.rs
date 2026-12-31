@@ -79,19 +79,22 @@ pub fn start_cursor_thread(app: AppHandle, shared: Arc<Shared>) {
                     .observe(cursor.and_then(monitor_at_cursor), Instant::now());
 
                 let regions = *shared.hit_rect.lock().unwrap();
-                let (inside, over_control) = regions
-                    .zip(cursor)
-                    .and_then(|(r, p)| cursor_in_window(&win, p).map(|(x, y)| hit_test(r, x, y)))
-                    .unwrap_or_default();
+                let (inside, over_control) = if let Some((r, p)) = regions.zip(cursor) {
+                    let Some((x, y)) = cursor_in_window(&win, p) else {
+                        // A delayed geometry read is not evidence of a pointer exit.
+                        continue;
+                    };
+                    hit_test(r, x, y)
+                } else {
+                    (false, false)
+                };
+                if inside != last_over && app.emit("cursor:over", inside).is_ok() {
+                    last_over = inside;
+                }
                 let interactive =
                     inside || over_control || shared.palette.active.load(Ordering::Relaxed);
                 if interactive == ignoring && win.set_ignore_cursor_events(!interactive).is_ok() {
                     ignoring = !interactive;
-                }
-
-                if inside != last_over {
-                    last_over = inside;
-                    let _ = app.emit("cursor:over", inside);
                 }
             }
         })
@@ -151,16 +154,22 @@ fn cursor_in_window(win: &WebviewWindow, cursor: PhysicalPosition<i32>) -> Optio
             .outer_position()
             .ok()
             .zip(window.scale_factor().ok())
-            .map(|(pos, scale)| {
-                (
-                    (cursor.x - pos.x) as f64 / scale,
-                    (cursor.y - pos.y) as f64 / scale,
-                )
-            });
+            .map(|(pos, scale)| local_point(cursor, pos, scale));
         let _ = tx.send(local);
     })
     .ok()?;
-    rx.recv().ok()?
+    rx.recv_timeout(Duration::from_millis(150)).ok()?
+}
+
+fn local_point(
+    cursor: PhysicalPosition<i32>,
+    origin: PhysicalPosition<i32>,
+    scale: f64,
+) -> (f64, f64) {
+    (
+        (cursor.x - origin.x) as f64 / scale,
+        (cursor.y - origin.y) as f64 / scale,
+    )
 }
 
 // Geometry is always in physical screen coordinates, including negative origins.
@@ -227,6 +236,17 @@ struct WindowGeometry {
 }
 
 impl WindowGeometry {
+    fn cursor_outside(
+        &self,
+        regions: Option<HitRegions>,
+        cursor: Option<PhysicalPosition<i32>>,
+    ) -> bool {
+        regions.zip(cursor).is_some_and(|(r, p)| {
+            let (x, y) = local_point(p, self.position, self.scale);
+            hit_test(r, x, y) == (false, false)
+        })
+    }
+
     fn read(win: &WebviewWindow) -> tauri::Result<Self> {
         Ok(Self {
             position: win.outer_position()?,
@@ -338,9 +358,11 @@ fn foreground_covers(_: Screen) -> bool {
 }
 
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopStatus {
     fullscreen: bool,
     candidate: Option<(i32, i32)>,
+    cursor_outside: bool,
 }
 
 /// Follow a settled cursor. A busy island stays put unless its display was unplugged.
@@ -407,10 +429,17 @@ fn sync_placement(
     } else {
         pointer.unwrap_or(fallback)
     };
+    // Reconcile missed transitions while expanded or handling a notification.
+    // Sample on the window thread before placement, independently of cursor:over.
+    let cursor_outside = busy && current.is_some() && {
+        let regions = *window.state::<Arc<Shared>>().hit_rect.lock().unwrap();
+        geometry.cursor_outside(regions, desktop_cursor())
+    };
     place_on_monitor(window, geometry, target, align).map_err(|e| e.to_string())?;
     Ok(DesktopStatus {
         fullscreen: foreground_covers(Screen::from_monitor(target)),
         candidate,
+        cursor_outside,
     })
 }
 
@@ -445,6 +474,37 @@ fn cursor_has_settled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outside_sample_requires_a_known_exit_from_both_panel_and_banner() {
+        let window = WindowGeometry {
+            position: PhysicalPosition::new(-1500, 9),
+            width: 1140,
+            scale: 1.5,
+        };
+        let regions = Some(HitRegions {
+            island: HitRect {
+                x: 100.,
+                y: 0.,
+                w: 500.,
+                h: 200.,
+            },
+            banner: Some(HitRect {
+                x: 150.,
+                y: 215.,
+                w: 400.,
+                h: 70.,
+            }),
+            satellite: None,
+        });
+        let at = |x, y| Some(PhysicalPosition::new(x, y));
+        assert!(!window.cursor_outside(regions, at(-930, 30)));
+        assert!(!window.cursor_outside(regions, at(-930, 350)));
+        assert!(window.cursor_outside(regions, at(-930, 500)));
+        assert!(window.cursor_outside(regions, at(930, 30)));
+        assert!(!window.cursor_outside(None, at(930, 30)));
+        assert!(!window.cursor_outside(regions, None));
+    }
 
     #[test]
     fn controls_do_not_expand_island_or_block_gap() {

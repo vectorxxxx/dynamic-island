@@ -9,6 +9,7 @@ export function createIslandHover(change: (phase: HoverPhase) => void) {
 
   function commit(next: HoverPhase) {
     clearTimeout(timer);
+    timer = undefined;
     phase = next;
     change(next);
   }
@@ -30,6 +31,13 @@ export function createIslandHover(change: (phase: HoverPhase) => void) {
 
   return {
     move,
+    // A native hit test found neither the island nor its banner. WebView can
+    // miss mouseleave when the transparent window becomes click-through.
+    reconcileOutside() {
+      if (!overIsland && !overBanner && (phase !== "open" || timer !== undefined)) return;
+      overBanner = false;
+      move(false);
+    },
     banner(inside: boolean) {
       if (overBanner === inside) return;
       overBanner = inside;

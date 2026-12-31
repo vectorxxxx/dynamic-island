@@ -1853,7 +1853,10 @@ export default function App() {
     } : null;
     void emit("suggestions:state", state);
   }, [toolbarReady, floating, selectionConfig.enabled, clipboardPaused, clipboardBusyActionId, clipboardConfig.utoolsQuickKeywords]);
-  const desktop = useDesktop(expanded || paletteOpen || popPaused || !!islandHint);
+  const desktop = useDesktop(expanded || paletteOpen || popPaused || !!islandHint, () => {
+    hover.reconcileOutside();
+    if (popHoveredRef.current) onPopHoverChange(false);
+  });
   const hidden = desktop.hidden && view === "island" && !paletteOpen;
   hiddenRef.current = hidden;
   useEffect(() => {

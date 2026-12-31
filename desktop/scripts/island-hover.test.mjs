@@ -58,3 +58,38 @@ test("explicit reset or unmount cancels pending work", t => {
   tick(500);
   assert.deepEqual(phases, ["peek", "idle", "peek"]);
 });
+
+test("a desktop sample outside both targets recovers a missed banner leave", t => {
+  const { hover, phases, tick } = setup(t);
+  hover.move(true);
+  tick(120);
+  hover.banner(true);
+  hover.move(false);
+  tick(900);
+  assert.equal(phases.at(-1), "open");
+  hover.reconcileOutside();
+  tick(400);
+  assert.equal(phases.at(-1), "idle");
+  hover.move(true);
+  tick(120);
+  hover.move(false);
+  tick(400);
+  assert.equal(phases.at(-1), "idle");
+});
+
+test("an outside sample repairs a missed native exit without extending the grace period", t => {
+  const { hover, phases, tick } = setup(t);
+  hover.move(true);
+  tick(120);
+  hover.reconcileOutside();
+  tick(350);
+  hover.reconcileOutside();
+  tick(50);
+  assert.deepEqual(phases, ["peek", "open", "idle"]);
+  hover.open();
+  hover.reconcileOutside();
+  tick(350);
+  hover.move(true);
+  tick(500);
+  assert.equal(phases.at(-1), "open");
+});

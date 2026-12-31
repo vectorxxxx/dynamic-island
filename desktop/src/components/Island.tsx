@@ -633,7 +633,7 @@ export function Island(props: Props) {
         {banner && (
           <motion.div
             key="notification"
-            ref={inPanel ? null : hit.bannerRef}
+            ref={hit.bannerRef}
             onUpdate={hit.update}
             onAnimationComplete={hit.update}
             className={`notification-banner${inPanel ? " in-panel" : ""}${popCompact ? " is-compact" : ""}`}

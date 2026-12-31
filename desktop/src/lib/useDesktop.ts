@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "./tauri";
 
 export interface DesktopPrefs {
@@ -22,9 +22,11 @@ function load(): DesktopPrefs {
   };
 }
 
-export function useDesktop(busy: boolean) {
+export function useDesktop(busy: boolean, onOutside: () => void) {
   const [prefs, setPrefs] = useState(load);
   const [fullscreen, setFullscreen] = useState(false);
+  const outside = useRef(onOutside);
+  useEffect(() => { outside.current = onOutside; }, [onOutside]);
   useEffect(() => {
     try { localStorage.setItem(key, JSON.stringify(prefs)); } catch { /* session only */ }
     if (!isTauri) return;
@@ -32,10 +34,11 @@ export function useDesktop(busy: boolean) {
     let previous: [number, number] | null = null;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
-      const status = await invoke<{ fullscreen: boolean; candidate: [number, number] | null }>(
+      const status = await invoke<{ fullscreen: boolean; candidate: [number, number] | null; cursorOutside: boolean }>(
         "sync_desktop", { follow: prefs.follow, align: prefs.align, busy, previous }
       );
       if (disposed) return;
+      if (status?.cursorOutside) outside.current();
       previous = status?.candidate ?? null;
       setFullscreen(status?.fullscreen ?? false);
       timer = setTimeout(poll, prefs.follow && !busy ? 180 : 450);
