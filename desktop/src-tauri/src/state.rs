@@ -88,6 +88,8 @@ pub struct Shared {
     pub monitor_mask: std::sync::atomic::AtomicU8,
     pub agents: Mutex<HashMap<String, Session>>,
     pub hit_rect: Mutex<Option<HitRegions>>,
+    #[cfg(windows)]
+    pub(crate) cursor_monitor: Mutex<crate::window::MonitorDwell>,
     pub media_tx: Mutex<Option<std::sync::Arc<Sender<MediaCmd>>>>,
 }
 
@@ -102,6 +104,8 @@ impl Shared {
             monitor_mask: std::sync::atomic::AtomicU8::new(7),
             agents: Mutex::new(HashMap::new()),
             hit_rect: Mutex::new(None),
+            #[cfg(windows)]
+            cursor_monitor: Mutex::default(),
             media_tx: Mutex::new(None),
         }
     }

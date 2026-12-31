@@ -38,7 +38,7 @@ export function useDesktop(busy: boolean) {
       if (disposed) return;
       previous = status?.candidate ?? null;
       setFullscreen(status?.fullscreen ?? false);
-      timer = setTimeout(poll, 450);
+      timer = setTimeout(poll, prefs.follow && !busy ? 180 : 450);
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };

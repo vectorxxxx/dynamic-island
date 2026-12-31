@@ -437,8 +437,11 @@ export default function App() {
   const hiddenRef = useRef(false);
   const checkUpdates = useStore(preferences, p => p.checkUpdates);
   const updateMinutes = useStore(preferences, p => p.updateMinutes);
+  const installMode = useStore(preferences, p => p.installMode);
   const [snoozeUntil, setSnoozeUntil] = useState(0);
   const updateBusyRef = useRef(false);
+  const pendingBgUpdateCheckRef = useRef(false);
+  const prevInstallModeRef = useRef(installMode);
   workflowsRef.current = workflows;
   clipboardConfigRef.current = clipboardConfig;
   notifyConfigRef.current = notifyConfig;
@@ -1208,12 +1211,25 @@ export default function App() {
         text: msg,
       });
     }
+    releaseUpdateBusy();
+  };
+
+  const releaseUpdateBusy = () => {
     updateBusyRef.current = false;
+    if (pendingBgUpdateCheckRef.current) {
+      pendingBgUpdateCheckRef.current = false;
+      queueMicrotask(() => {
+        void checkForUpdate(true);
+      });
+    }
   };
 
   const checkForUpdate = async (silent = false) => {
     if (silent && (!preferences.getState().checkUpdates || Date.now() < snoozeUntil)) return;
-    if (updateBusyRef.current) return;
+    if (updateBusyRef.current) {
+      if (silent) pendingBgUpdateCheckRef.current = true;
+      return;
+    }
     updateBusyRef.current = true;
     setUpdateState((prev) => ({
       ...prev,
@@ -1239,13 +1255,12 @@ export default function App() {
           text: `当前 v${updateMeta.version}（预览模式）`,
         });
       }
-      updateBusyRef.current = false;
+      releaseUpdateBusy();
       return;
     }
 
     const res = await invokeResult<UpdateCheckResult>("check_for_update");
     if (!res.ok) {
-      updateBusyRef.current = false;
       const msg = formatUpdateError(res.error);
       setUpdateState((prev) => ({
         ...prev,
@@ -1253,41 +1268,45 @@ export default function App() {
         error: silent ? null : msg,
         lastCheckedAt: Date.now(),
       }));
+      releaseUpdateBusy();
       return;
     }
 
     const info = res.data;
     if (info.available && info.version) {
+      const nextVersion = info.version;
       const prefs = preferences.getState();
-      if (silent && (!prefs.checkUpdates || prefs.skipped === info.version)) {
+      if (silent && (!prefs.checkUpdates || prefs.skipped === nextVersion)) {
         setUpdateState({ ...EMPTY_UPDATE_STATE, lastCheckedAt: Date.now() });
-        updateBusyRef.current = false;
+        releaseUpdateBusy();
         return;
       }
-      setUpdateState({
+      setUpdateState((prev) => ({
         phase: "available",
-        availableVersion: info.version,
-        releaseNotes: changesSince(info.history, info.currentVersion, info.version) || info.body || null,
+        availableVersion: nextVersion,
+        releaseNotes: changesSince(info.history, info.currentVersion, nextVersion) || info.body || null,
+        staged: prev.availableVersion === nextVersion ? prev.staged : false,
         downloaded: 0,
         total: null,
         lastCheckedAt: Date.now(),
         error: null,
-      });
-      updateBusyRef.current = false;
+      }));
 
       if (silent && prefs.installMode !== "notify") {
+        updateBusyRef.current = false;
         firePop({
           kind: "attention",
-          title: `发现新版本 v${info.version}`,
+          title: `发现新版本 v${nextVersion}`,
           text: prefs.installMode === "download" ? "正在下载，安装前会请你确认" : "正在下载签名包并自动重启更新…",
         });
-        await installUpdate(info.version, prefs.installMode === "download");
+        await installUpdate(nextVersion, prefs.installMode === "download");
       } else {
         firePop({
           kind: "attention",
-          title: `发现新版本 v${info.version}`,
+          title: `发现新版本 v${nextVersion}`,
           text: "请前往「设置 → 系统」点击立即更新",
         });
+        releaseUpdateBusy();
       }
       return;
     }
@@ -1296,12 +1315,12 @@ export default function App() {
       phase: "latest",
       availableVersion: null,
       releaseNotes: null,
+      staged: false,
       downloaded: 0,
       total: null,
       lastCheckedAt: Date.now(),
       error: null,
     });
-    updateBusyRef.current = false;
     if (!silent) {
       firePop({
         kind: "done",
@@ -1309,6 +1328,7 @@ export default function App() {
         text: `当前 v${info.currentVersion}`,
       });
     }
+    releaseUpdateBusy();
   };
 
   const onPreviewPop = (kind: "message" | "done" | "qq" | "progress") => {
@@ -1760,6 +1780,15 @@ export default function App() {
       unsubs.forEach((u) => u());
     };
   }, []);
+
+  useEffect(() => {
+    const prev = prevInstallModeRef.current;
+    prevInstallModeRef.current = installMode;
+    if (!isTauri || !checkUpdates) return;
+    if (prev !== "auto" && installMode === "auto") {
+      void checkForUpdate(true);
+    }
+  }, [checkUpdates, installMode]);
 
   useEffect(() => {
     if (!isTauri || !checkUpdates) return;
