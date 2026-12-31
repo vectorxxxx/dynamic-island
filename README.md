@@ -60,6 +60,8 @@ node server/mock-hub.mjs
 
 [划词建议与交互验收](docs/selection-evaluation-mvp.md)
 
+[灵动岛需求路线图与首批验收方案](docs/capability-roadmap.md)
+
 [设置中心 2.0 · 分类、交互与验收方案](docs/settings-center-v2.md)
 
 [依赖优化方案](docs/dependency-optimization.md) · [v0.1.20 性能与兼容性记录](docs/performance-0.1.20.md) · [v0.1.21 架构与体验记录](docs/architecture-0.1.21.md) · [v0.1.22 安装版性能对比](docs/performance-0.1.22.md) · [v0.1.23–24 日志、划词与显存](docs/performance-0.1.23.md) · [v0.1.25 状态动效与显存实验](docs/performance-0.1.25.md)
