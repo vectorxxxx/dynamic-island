@@ -1,6 +1,6 @@
 import { createStore } from "zustand/vanilla";
 import type { MediaInfo, NetSpeedMode, PillMetricsConfig, PopDurationMode, PopStyle, SystemStats, TickerMode } from "../types";
-import { popDuration } from "./settings";
+import { popDuration } from "./settings.ts";
 
 const flags = {
   realLaunch: false,

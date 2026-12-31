@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { duration, matches } from "./src/lib/settings.ts";
 import { changeApps, isNotificationAllowed } from "./src/lib/notifications.ts";
 test("shared timing supports precise edits and rejects invalid drafts", () => {
-  for (const v of ["", "2.9", "10.1", "5.55", "abc"])
+  for (const v of ["", "0", "-1", "30.1", "abc"])
     assert.equal(duration.parse(v), null);
-  for (const v of [3, 3.5, 4.7, 5.5, 8, 10])
+  for (const v of [2.9, 3, 3.5, 4.7, 5.5, 5.55, 8, 10, 10.1, 30])
     assert.equal(duration.parse(String(v)), Math.round(v * 1000));
   assert.ok(matches("停留时长", "划词时长"));
 });
